@@ -1,0 +1,621 @@
+import * as THREE from 'three';
+import { SoundEngine } from '../audio/SoundEngine';
+import { CashewManager, HitPart } from '../entities/CashewManager';
+import { DEMO_GOAL_RUPEES, GameState } from '../game/GameState';
+import { InteractableType, OrchardScene } from '../world/OrchardScene';
+import { ToolViewModel } from './ToolViewModel';
+
+export interface CrosshairContext {
+  kind: 'default' | 'bonda' | 'nut' | 'rotten' | 'interact';
+  hint: string;
+}
+
+export interface ControllerCallbacks {
+  onInteract: (type: InteractableType) => void;
+  onQuickShop: () => void;
+  onToast: (message: string, tone?: 'normal' | 'warn' | 'good') => void;
+  onFloatingPopup: (text: string, tone?: 'gold' | 'good' | 'warn') => void;
+  onToggleDebug: () => void;
+  onPointerLockChange: (locked: boolean) => void;
+  onHitFlash: () => void;
+  onTutorialStepComplete: (finishedAll: boolean) => void;
+}
+
+export class FirstPersonController {
+  public readonly camera: THREE.PerspectiveCamera;
+  public isLocked = false;
+  public hitStopTimer = 0;
+
+  private readonly canvas: HTMLCanvasElement;
+  private readonly orchard: OrchardScene;
+  private readonly cashews: CashewManager;
+  private readonly gameState: GameState;
+  private readonly viewModel: ToolViewModel;
+  private readonly sound: SoundEngine;
+  private readonly callbacks: ControllerCallbacks;
+
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly centerNDC = new THREE.Vector2(0, 0);
+
+  private yaw = 0;
+  private pitch = -0.12;
+  private eyeHeight = 1.65;
+  private pitchKick = 0;
+  private rollKick = 0;
+  private fovOffset = 0;
+
+  private keys = new Set<string>();
+  private stepTimer = 0;
+  private autoFlickPendingTimer = -1;
+
+  public currentContext: CrosshairContext = { kind: 'default', hint: '' };
+  private hoveredInteractable: InteractableType | null = null;
+  private hoveredTreeId: number | null = null;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    orchard: OrchardScene,
+    cashews: CashewManager,
+    gameState: GameState,
+    viewModel: ToolViewModel,
+    sound: SoundEngine,
+    callbacks: ControllerCallbacks
+  ) {
+    this.canvas = canvas;
+    this.orchard = orchard;
+    this.cashews = cashews;
+    this.gameState = gameState;
+    this.viewModel = viewModel;
+    this.sound = sound;
+    this.callbacks = callbacks;
+
+    this.camera = new THREE.PerspectiveCamera(
+      70,
+      window.innerWidth / window.innerHeight,
+      0.08,
+      450
+    );
+    this.camera.rotation.order = 'YXZ';
+    this.camera.position.set(0, 1.65, 11.2);
+    this.camera.rotation.set(this.pitch, this.yaw, 0);
+
+    this.bindEvents();
+  }
+
+  public requestLock(): void {
+    this.sound.unlock();
+    if (document.pointerLockElement !== this.canvas) {
+      try {
+        const res = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {}
+    }
+  }
+
+  public releaseLock(): void {
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
+  }
+
+  public setPose(x: number, z: number, yaw: number, pitch: number): void {
+    this.camera.position.x = x;
+    this.camera.position.z = z;
+    this.yaw = yaw;
+    this.pitch = pitch;
+  }
+
+  private bindEvents(): void {
+    document.addEventListener('pointerlockchange', () => {
+      this.isLocked = document.pointerLockElement === this.canvas;
+      if (!this.isLocked) {
+        this.keys.clear();
+      }
+      this.callbacks.onPointerLockChange(this.isLocked);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!this.isLocked) return;
+      const sens = 0.0021;
+      this.yaw -= e.movementX * sens;
+      this.pitch -= e.movementY * sens;
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -Math.PI * 0.46, Math.PI * 0.44);
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyP' && e.shiftKey && !e.repeat) {
+        this.callbacks.onToggleDebug();
+        return;
+      }
+
+      if (e.code === 'KeyM' && !e.repeat) {
+        this.gameState.isMuted = !this.gameState.isMuted;
+        this.sound.setMuted(this.gameState.isMuted);
+        return;
+      }
+
+      if (!this.isLocked) return;
+
+      this.keys.add(e.code);
+      if (e.repeat) return;
+
+      if (
+        e.code === 'KeyC' ||
+        e.code === 'ControlLeft' ||
+        e.code === 'ControlRight' ||
+        e.code === 'ShiftLeft' ||
+        e.code === 'ShiftRight'
+      ) {
+        this.gameState.isCrouching = !this.gameState.isCrouching;
+      } else if (e.code === 'KeyQ') {
+        if (this.gameState.hasBambooStick && this.gameState.hasBranchHook) {
+          this.gameState.toolMode = this.gameState.toolMode === 'nail' ? 'hook' : 'nail';
+          this.viewModel.triggerFlip(this.gameState.toolMode);
+          this.sound.playFlipTool();
+          this.callbacks.onToast(
+            this.gameState.toolMode === 'hook' ? 'Branch-Shaker Hook' : 'Bamboo Nail-Stick'
+          );
+        }
+      } else if (e.code === 'KeyE') {
+        if (this.hoveredInteractable) {
+          this.callbacks.onInteract(this.hoveredInteractable);
+        }
+      } else if (e.code === 'KeyB') {
+        const distToBench = this.camera.position.distanceTo(this.orchard.workbenchPos);
+        if (distToBench <= 7.5) {
+          this.callbacks.onQuickShop();
+        } else {
+          this.callbacks.onToast('Move closer to the Verandah Workbench', 'warn');
+        }
+      } else if (e.code === 'KeyR') {
+        this.tryCleanRottenClog();
+      } else if (e.code === 'KeyF') {
+        if (this.gameState.hasBambooStick && this.gameState.skewered.length > 0) {
+          this.performFlickToBasket();
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+    });
+
+    this.canvas.addEventListener('mousedown', (e) => {
+      if (!this.isLocked) return;
+      if (e.button === 0) {
+        this.handlePrimaryAction();
+      } else if (e.button === 2) {
+        this.handleSecondaryAction();
+      }
+    });
+
+    window.addEventListener('contextmenu', (e) => {
+      if (this.isLocked) {
+        e.preventDefault();
+      }
+    });
+  }
+
+  private tryCleanRottenClog(): void {
+    if (!this.gameState.hasBambooStick) return;
+    if (this.gameState.isNailClogged) {
+      this.gameState.isNailClogged = false;
+      this.viewModel.triggerShakeClean();
+      this.sound.playShakeClean();
+      this.callbacks.onToast('Nail tip cleaned!', 'good');
+    }
+  }
+
+  private performFlickToBasket(): void {
+    if (this.gameState.skewered.length === 0) return;
+
+    if (this.gameState.remainingBucketSpace <= 0) {
+      this.callbacks.onToast('Basket Full! Dump at Verandah Crate or Mat', 'warn');
+      return;
+    }
+
+    const wasFullStack = this.gameState.skewered.length >= this.gameState.nailCapacity;
+    const colorsToFly = this.gameState.skewered
+      .slice(0, this.gameState.remainingBucketSpace)
+      .map((s) => s.colorType);
+
+    const moved = this.gameState.flickSkeweredToBucket();
+    if (moved > 0) {
+      this.viewModel.triggerFlick();
+      this.sound.playFlick(moved);
+      this.fovOffset = wasFullStack ? 2.6 : 1.3;
+      this.callbacks.onFloatingPopup(`+${moved} Basket`, 'good');
+
+      this.cashews.spawnFlickArc(
+        this.viewModel.getTipWorldPosition(this.camera),
+        this.viewModel.getBasketWorldPosition(this.camera),
+        colorsToFly
+      );
+
+      if (this.gameState.bucketCount >= this.gameState.carryCapacity) {
+        this.callbacks.onToast('Basket Full! Dump at Verandah', 'warn');
+      }
+      if (this.gameState.recordSkewerFlick()) {
+        this.callbacks.onTutorialStepComplete(true);
+      }
+    }
+  }
+
+  private handleSecondaryAction(): void {
+    if (!this.gameState.hasBambooStick) return;
+
+    if (this.gameState.isNailClogged) {
+      this.tryCleanRottenClog();
+      return;
+    }
+
+    if (this.gameState.skewered.length > 0) {
+      this.performFlickToBasket();
+    }
+  }
+
+  private handlePrimaryAction(): void {
+    // Phase 1: Bare Hands
+    if (!this.gameState.hasBambooStick) {
+      this.viewModel.triggerGrab();
+      const hit = this.raycastCashew(2.2);
+      if (!hit) return;
+
+      if (!this.gameState.isCrouching) {
+        this.callbacks.onToast('Crouch (C or Shift) to reach cashews!', 'warn');
+        return;
+      }
+
+      if (this.gameState.bucketCount >= this.gameState.carryCapacity) {
+        this.callbacks.onToast('Bucket Full! Dump at Verandah Crate', 'warn');
+        return;
+      }
+
+      if (hit.part === 'rotten') {
+        const entity = this.cashews.removeCashew(hit.cashewId);
+        if (entity) this.cashews.spawnRottenSplat(entity.group.position);
+        this.sound.playHitRotten();
+        this.callbacks.onFloatingPopup('Rotten!', 'warn');
+        return;
+      }
+
+      const entity = this.cashews.removeCashew(hit.cashewId);
+      if (entity) this.cashews.spawnJuiceBurst(entity.group.position, entity.colorType);
+      this.gameState.bucketCount += 1;
+      this.sound.playPickBare();
+      this.pitchKick = -0.012;
+      this.callbacks.onFloatingPopup('+1', 'good');
+      if (this.gameState.recordBarePick()) {
+        this.callbacks.onTutorialStepComplete(false);
+      }
+      if (this.gameState.bucketCount >= this.gameState.carryCapacity) {
+        this.callbacks.onToast('Bucket Full (15/15)! Dump at Verandah', 'warn');
+      }
+      return;
+    }
+
+    // Phase 3: Branch-Shaker Hook mode
+    if (this.gameState.toolMode === 'hook') {
+      this.viewModel.triggerHookShake();
+      if (this.hoveredTreeId !== null) {
+        const tree = this.orchard.trees[this.hoveredTreeId];
+        if (tree && tree.shakesLeft > 0) {
+          this.orchard.triggerTreeShake(tree.id);
+          const count = this.cashews.shakeTreeAndRain(tree);
+          this.sound.playBranchShake(count);
+          this.pitchKick = 0.018;
+          this.callbacks.onFloatingPopup(`+${count} Shaken!`, 'gold');
+        } else {
+          this.sound.playFlipTool();
+          this.callbacks.onToast('No ripe clusters left on this tree', 'warn');
+        }
+      } else {
+        this.sound.playFlipTool();
+      }
+      return;
+    }
+
+    // Phase 2+: Bamboo Nail-Stick Jab
+    if (this.gameState.isNailClogged) {
+      this.viewModel.triggerShakeClean();
+      this.callbacks.onToast('Nail clogged! Right-Click or R to clean', 'warn');
+      return;
+    }
+
+    if (this.gameState.skewered.length >= this.gameState.nailCapacity) {
+      this.callbacks.onToast('Nail full! Right-Click or F to flick', 'warn');
+      return;
+    }
+
+    if (this.gameState.bucketCount + this.gameState.skewered.length >= this.gameState.carryCapacity) {
+      this.callbacks.onToast('Basket Full! Dump at Verandah', 'warn');
+      return;
+    }
+
+    this.viewModel.triggerJab(this.gameState.jabSpeedMultiplier);
+
+    let hit = this.raycastCashew(this.gameState.reachDistance);
+    if ((!hit || hit.part === 'nut') && this.gameState.hasMagnetAssist) {
+      this.raycaster.setFromCamera(this.centerNDC, this.camera);
+      const assisted = this.cashews.findNearbyRipeBonda(
+        this.raycaster.ray,
+        this.gameState.reachDistance
+      );
+      if (assisted && !hit) {
+        hit = { cashewId: assisted.id, part: 'bonda', point: assisted.group.position.clone() };
+      }
+    }
+
+    if (!hit) return;
+
+    if (hit.part === 'nut') {
+      this.viewModel.triggerRecoil();
+      this.sound.playHitNut();
+      this.cashews.spawnNutSparks(hit.point);
+      this.gameState.resetSkewerStreak();
+      this.rollKick = (Math.random() > 0.5 ? 1 : -1) * 0.032; // sharp sideways jolt
+      this.pitchKick = 0.016;
+      this.callbacks.onFloatingPopup('Hard Nut!', 'warn');
+      this.callbacks.onToast('Missed! Hit hard nut', 'warn');
+      return;
+    }
+
+    if (hit.part === 'rotten') {
+      const entity = this.cashews.removeCashew(hit.cashewId);
+      if (entity) this.cashews.spawnRottenSplat(entity.group.position);
+      this.gameState.isNailClogged = true;
+      this.gameState.resetSkewerStreak();
+      this.sound.playHitRotten();
+      this.rollKick = -0.025;
+      this.callbacks.onFloatingPopup('Clogged!', 'warn');
+      this.callbacks.onToast('Rotten clog! Right-Click or R to clean', 'warn');
+      return;
+    }
+
+    // Hit ripe "bonda"
+    const removed = this.cashews.removeCashew(hit.cashewId);
+    if (!removed) return;
+
+    const stackIdx = this.gameState.skewered.length;
+    this.gameState.skewered.push({ colorType: removed.colorType });
+    this.gameState.recordSkewer();
+
+    this.cashews.spawnJuiceBurst(removed.group.position, removed.colorType);
+    this.sound.playSkewerBonda(stackIdx);
+    this.hitStopTimer = 0.025;
+    this.pitchKick = -0.021; // ~1.2° downward pitch dip + spring recovery
+    this.callbacks.onHitFlash();
+
+    const newCount = this.gameState.skewered.length;
+    if (newCount >= this.gameState.nailCapacity) {
+      this.callbacks.onFloatingPopup('FULL STACK!', 'gold');
+    } else {
+      this.callbacks.onFloatingPopup(`${newCount}×`, 'gold');
+    }
+
+    if (
+      this.gameState.hasAutoFlick &&
+      this.gameState.skewered.length >= this.gameState.nailCapacity
+    ) {
+      this.autoFlickPendingTimer = 0.14;
+    }
+  }
+
+  private raycastCashew(
+    maxDistance: number
+  ): { cashewId: number; part: HitPart; point: THREE.Vector3 } | null {
+    this.raycaster.setFromCamera(this.centerNDC, this.camera);
+    this.raycaster.far = maxDistance;
+    const hits = this.raycaster.intersectObjects(this.cashews.getRaycastTargets(), false);
+    if (hits.length === 0) return null;
+
+    const obj = hits[0].object;
+    const part = obj.userData.hitPart as HitPart | undefined;
+    const cashewId = obj.userData.cashewId as number | undefined;
+    if (!part || cashewId === undefined) return null;
+    return { cashewId, part, point: hits[0].point };
+  }
+
+  private updateContextRaycast(): void {
+    this.hoveredInteractable = null;
+    this.hoveredTreeId = null;
+    this.currentContext = { kind: 'default', hint: '' };
+    let hoveredRipeCashewId: number | null = null;
+
+    this.raycaster.setFromCamera(this.centerNDC, this.camera);
+
+    // 1. Check Verandah, Courtyard & Terrace Gate interactables
+    this.raycaster.far = 3.8;
+    const interactHits = this.raycaster.intersectObjects(this.orchard.interactables, false);
+    if (interactHits.length > 0) {
+      const type = interactHits[0].object.userData.interactable as InteractableType | undefined;
+      if (type) {
+        this.hoveredInteractable = type;
+        this.currentContext = {
+          kind: 'interact',
+          hint: this.getInteractHint(type)
+        };
+        this.cashews.setHighlightedCashew(null);
+        return;
+      }
+    }
+
+    // 2. Hook mode tree canopy check
+    if (this.gameState.hasBambooStick && this.gameState.toolMode === 'hook') {
+      this.raycaster.far = 5.0;
+      const treeHits = this.raycaster.intersectObjects(this.orchard.treeCanopyTargets, false);
+      if (treeHits.length > 0) {
+        const treeId = treeHits[0].object.userData.treeId as number | undefined;
+        if (treeId !== undefined) {
+          this.hoveredTreeId = treeId;
+          const tree = this.orchard.trees[treeId];
+          this.currentContext = {
+            kind: tree && tree.shakesLeft > 0 ? 'interact' : 'rotten',
+            hint: tree && tree.shakesLeft > 0 ? 'Shake Branch' : 'Branch Empty'
+          };
+          this.cashews.setHighlightedCashew(null);
+          return;
+        }
+      }
+    }
+
+    // 3. Cashew raycast check + subtle target highlight
+    const hit = this.raycastCashew(this.gameState.reachDistance);
+    if (hit) {
+      if (hit.part === 'bonda') {
+        hoveredRipeCashewId = hit.cashewId;
+      }
+
+      if (!this.gameState.hasBambooStick) {
+        if (!this.gameState.isCrouching) {
+          this.currentContext = { kind: 'default', hint: '[Crouch to Pick]' };
+        } else if (hit.part === 'rotten') {
+          this.currentContext = { kind: 'rotten', hint: 'Rotten!' };
+        } else {
+          this.currentContext = { kind: 'bonda', hint: 'Pick Cashew' };
+        }
+      } else if (this.gameState.toolMode === 'nail') {
+        if (hit.part === 'bonda') {
+          this.currentContext = { kind: 'bonda', hint: 'Skewer Bonda' };
+        } else if (hit.part === 'nut') {
+          this.currentContext = { kind: 'nut', hint: 'Hard Nut' };
+        } else {
+          this.currentContext = { kind: 'rotten', hint: 'Rotten!' };
+        }
+      }
+    }
+
+    this.cashews.setHighlightedCashew(hoveredRipeCashewId);
+  }
+
+  private getInteractHint(type: InteractableType): string {
+    switch (type) {
+      case 'crate':
+        return this.gameState.bucketCount + this.gameState.skewered.length > 0
+          ? '[E] Dump Harvest'
+          : `Crate (${this.gameState.crateWetCount} wet)`;
+      case 'shop':
+        return '[E] Workbench Shop';
+      case 'mat':
+        if (!this.gameState.hasDryingMat) return 'Mat Locked (Shop)';
+        if (this.gameState.bucketCount + this.gameState.skewered.length > 0) {
+          return '[E] Dry on Mat';
+        }
+        if (this.gameState.matDryingCount > 0) {
+          return `Drying (${this.gameState.matDryRemainingSeconds}s)`;
+        }
+        return `Mat (${this.gameState.matDriedCount} dried)`;
+      case 'scale':
+        return '[E] Evening Scale';
+      case 'terrace_gate':
+        if (this.gameState.upperTerraceUnlocked) return 'Upper Terrace Open';
+        if (this.gameState.balance >= DEMO_GOAL_RUPEES) return '[E] Unlock Upper Terrace';
+        return `Terrace Gate (₹${DEMO_GOAL_RUPEES.toLocaleString()})`;
+    }
+  }
+
+  public update(dt: number): number {
+    if (this.autoFlickPendingTimer > 0) {
+      this.autoFlickPendingTimer -= dt;
+      if (this.autoFlickPendingTimer <= 0) {
+        this.autoFlickPendingTimer = -1;
+        this.performFlickToBasket();
+      }
+    }
+
+    // Spring-recover camera kick & FOV pulse
+    this.pitchKick = THREE.MathUtils.lerp(this.pitchKick, 0, Math.min(1, dt * 16));
+    this.rollKick = THREE.MathUtils.lerp(this.rollKick, 0, Math.min(1, dt * 15));
+    this.fovOffset = THREE.MathUtils.lerp(this.fovOffset, 0, Math.min(1, dt * 12));
+
+    const targetFov = 70 + this.fovOffset;
+    if (Math.abs(this.camera.fov - targetFov) > 0.02) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.camera.rotation.set(this.pitch + this.pitchKick, this.yaw, this.rollKick);
+    const targetEye = this.gameState.isCrouching ? 0.85 : 1.65;
+    this.eyeHeight = THREE.MathUtils.lerp(this.eyeHeight, targetEye, Math.min(1, dt * 11));
+
+    let moveSpeed = 0;
+    if (this.isLocked) {
+      const forward = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
+      const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
+
+      const moveDir = new THREE.Vector3();
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveDir.add(forward);
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveDir.sub(forward);
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveDir.add(right);
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveDir.sub(right);
+
+      if (moveDir.lengthSq() > 0) {
+        moveDir.normalize();
+        const base = 4.6 * this.gameState.walkSpeedMultiplier;
+        const speed = this.gameState.isCrouching ? base * 0.5 : base;
+        moveSpeed = speed;
+
+        const nextX = this.camera.position.x + moveDir.x * speed * dt;
+        const nextZ = this.camera.position.z + moveDir.z * speed * dt;
+        const resolved = this.resolveCollisions(nextX, nextZ);
+        this.camera.position.x = resolved.x;
+        this.camera.position.z = resolved.z;
+
+        this.stepTimer -= dt * (this.gameState.isCrouching ? 0.72 : 1.0);
+        if (this.stepTimer <= 0) {
+          this.sound.playFootstep(this.gameState.isCrouching);
+          this.stepTimer = 0.42 / this.gameState.walkSpeedMultiplier;
+        }
+      } else {
+        this.stepTimer = 0.1;
+      }
+    }
+
+    const groundY = this.orchard.getTerrainHeight(this.camera.position.x, this.camera.position.z);
+    this.camera.position.y = groundY + this.eyeHeight;
+
+    this.updateContextRaycast();
+    return moveSpeed;
+  }
+
+  private resolveCollisions(nx: number, nz: number): { x: number; z: number } {
+    let x = THREE.MathUtils.clamp(nx, -24.8, 24.8);
+    let z = THREE.MathUtils.clamp(nz, -25.4, 20.5);
+    const playerRadius = 0.42;
+
+    for (const c of this.orchard.circleColliders) {
+      const dx = x - c.x;
+      const dz = z - c.z;
+      const minD = c.radius + playerRadius;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minD * minD && dSq > 0.00001) {
+        const d = Math.sqrt(dSq);
+        const push = (minD - d) / d;
+        x += dx * push;
+        z += dz * push;
+      }
+    }
+
+    for (const b of this.orchard.boxColliders) {
+      const closestX = THREE.MathUtils.clamp(x, b.minX, b.maxX);
+      const closestZ = THREE.MathUtils.clamp(z, b.minZ, b.maxZ);
+      const dx = x - closestX;
+      const dz = z - closestZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < playerRadius * playerRadius) {
+        if (dSq > 0.00001) {
+          const d = Math.sqrt(dSq);
+          const push = (playerRadius - d) / d;
+          x += dx * push;
+          z += dz * push;
+        } else {
+          x += playerRadius;
+        }
+      }
+    }
+
+    return { x, z };
+  }
+}

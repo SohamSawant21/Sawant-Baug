@@ -1,0 +1,312 @@
+import './style.css';
+import * as THREE from 'three';
+import { SoundEngine } from './audio/SoundEngine';
+import { CashewManager } from './entities/CashewManager';
+import { DAY_DURATION_SECONDS, DEMO_GOAL_RUPEES, GameState, UpgradeDef } from './game/GameState';
+import { FirstPersonController } from './player/FirstPersonController';
+import { ToolViewModel } from './player/ToolViewModel';
+import { HudManager } from './ui/HudManager';
+import { InteractableType, OrchardScene } from './world/OrchardScene';
+
+const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.autoClear = false;
+
+const gameState = new GameState();
+const sound = new SoundEngine();
+const orchard = new OrchardScene();
+const cashews = new CashewManager(orchard);
+const viewModel = new ToolViewModel(window.innerWidth / window.innerHeight);
+
+let hud: HudManager;
+let controller: FirstPersonController;
+let titleOrbitAngle = 0.25;
+
+const handleInteract = (type: InteractableType) => {
+  switch (type) {
+    case 'crate': {
+      const prevStep = gameState.tutorialStep;
+      const dumped = gameState.dumpToCrate();
+      if (dumped > 0) {
+        sound.playDump();
+        hud.spawnFloatingPopup(`+${dumped} Crate`, 'good');
+        hud.showToast(`Dumped ${dumped} cashews into Verandah Crate`, 'good');
+        if (!gameState.tutorialCompleted && prevStep <= 1 && gameState.tutorialStep === 2) {
+          sound.playTutorialChime();
+        }
+      } else {
+        hud.showToast(`Crate holds ${gameState.crateWetCount} wet cashews`);
+      }
+      break;
+    }
+    case 'mat': {
+      if (!gameState.hasDryingMat) {
+        hud.showToast('Buy Sun-Drying Angan Mat at Workbench first', 'warn');
+        return;
+      }
+      const dumped = gameState.dumpToMat();
+      if (dumped > 0) {
+        sound.playDump();
+        hud.spawnFloatingPopup(`+${dumped} Mat`, 'gold');
+        hud.showToast(`Spread ${dumped} cashews on Sun-Drying Mat (25s)`, 'good');
+      } else if (gameState.matDryingCount > 0) {
+        hud.showToast(`Sun-drying in progress (${gameState.matDryRemainingSeconds}s left)`);
+      } else {
+        hud.showToast(`Sun-dried ready for sale: ${gameState.matDriedCount}`);
+      }
+      break;
+    }
+    case 'shop': {
+      controller.releaseLock();
+      hud.openShop(gameState);
+      break;
+    }
+    case 'scale': {
+      controller.releaseLock();
+      const prevStep = gameState.tutorialStep;
+      const summary = gameState.settleEveningSale();
+      sound.playCashRegister();
+      if (summary.totalEarnings > 0) {
+        hud.spawnFloatingPopup(`+₹${summary.totalEarnings}`, 'gold');
+      }
+      if (!gameState.tutorialCompleted && prevStep === 2 && gameState.tutorialStep >= 3) {
+        sound.playTutorialChime();
+      }
+      hud.openScaleSummary(summary);
+      break;
+    }
+    case 'terrace_gate': {
+      if (gameState.upperTerraceUnlocked) {
+        hud.showToast('Upper Terrace Gate is open — keep harvesting in Endless Mode!', 'good');
+        return;
+      }
+      if (gameState.balance < DEMO_GOAL_RUPEES) {
+        hud.showToast(
+          `Need ₹${DEMO_GOAL_RUPEES.toLocaleString()} to clear the Upper Terrace Gate (₹${gameState.balance} saved)`,
+          'warn'
+        );
+        return;
+      }
+      controller.releaseLock();
+      gameState.unlockUpperTerrace();
+      sound.playCashRegister();
+      hud.openDemoComplete(gameState);
+      break;
+    }
+  }
+};
+
+hud = new HudManager({
+  onPlayGame: (startFresh: boolean) => {
+    if (startFresh) {
+      gameState.resetSave();
+      cashews.respawnAll();
+    }
+    controller.setPose(0, 11.2, 0, -0.12);
+    controller.requestLock();
+  },
+  onResumeGame: () => {
+    controller.requestLock();
+  },
+  onReturnToTitle: () => {
+    controller.releaseLock();
+    hud.openTitleScreen(gameState);
+  },
+  onBuyUpgrade: (def: UpgradeDef) => {
+    const prevStep = gameState.tutorialStep;
+    const ok = gameState.buyUpgrade(def);
+    if (ok) {
+      sound.playBuyUpgrade();
+      hud.showToast(`Unlocked ${def.name}!`, 'good');
+      if (!gameState.tutorialCompleted && prevStep <= 3 && gameState.tutorialStep === 4) {
+        sound.playTutorialChime();
+      }
+    }
+    return ok;
+  },
+  onStartNextMorning: () => {
+    gameState.startNextMorning();
+    cashews.respawnAll();
+    hud.showToast(`Day ${gameState.day} Morning — Fresh harvest awaits!`, 'good');
+  },
+  onKeepPlayingEndless: () => {
+    gameState.enableEndlessMode();
+    hud.showToast('Endless Orchard Mode active!', 'good');
+  },
+  onStartFreshRun: () => {
+    gameState.resetSave();
+    cashews.respawnAll();
+    hud.showToast('Started fresh Day 1 harvest!', 'good');
+  },
+  onToggleMute: () => {
+    gameState.isMuted = !gameState.isMuted;
+    sound.setMuted(gameState.isMuted);
+  },
+  onSkipTutorial: () => {
+    gameState.skipTutorial();
+    hud.showToast('Tutorial skipped — happy harvesting!');
+  },
+  onDebugAddMoney: () => {
+    gameState.balance += 500;
+    gameState.totalRupeesEarned += 500;
+    if (hud.activeModal === 'shop') {
+      hud.renderShop(gameState);
+    }
+    hud.spawnFloatingPopup('+₹500', 'gold');
+    hud.showToast('Dev: +₹500 granted', 'good');
+  },
+  onDebugSkipSunset: () => {
+    gameState.dayTime = DAY_DURATION_SECONDS;
+    gameState.sunsetPromptShown = true;
+    hud.showToast('Dev: Skipped to Sunset', 'normal');
+  },
+  onDebugRespawnOrchard: () => {
+    cashews.respawnAll();
+    hud.showToast('Dev: Orchard cashews respawned', 'good');
+  },
+  onDebugResetSave: () => {
+    gameState.resetSave();
+    cashews.respawnAll();
+    if (hud.activeModal === 'shop') {
+      hud.renderShop(gameState);
+    }
+    hud.showToast('Dev: Save reset to Day 1', 'warn');
+  }
+});
+
+controller = new FirstPersonController(
+  canvas,
+  orchard,
+  cashews,
+  gameState,
+  viewModel,
+  sound,
+  {
+    onInteract: handleInteract,
+    onQuickShop: () => {
+      controller.releaseLock();
+      hud.openShop(gameState);
+    },
+    onToast: (msg, tone) => hud.showToast(msg, tone),
+    onFloatingPopup: (text, tone) => hud.spawnFloatingPopup(text, tone),
+    onToggleDebug: () => hud.toggleDebugPanel(),
+    onPointerLockChange: (locked) => {
+      if (!locked && hud.activeModal === null) {
+        hud.openPauseMenu();
+      } else if (locked && hud.activeModal === 'pause') {
+        hud.closeModals();
+      }
+    },
+    onHitFlash: () => hud.triggerHitFlash(),
+    onTutorialStepComplete: (finishedAll) => {
+      sound.playTutorialChime();
+      if (finishedAll) {
+        hud.showToast('Tutorial Complete! Earn ₹1,500 to unlock the Upper Terrace.', 'good');
+      } else {
+        hud.showToast('Step complete! Check your Orchard Checklist.', 'good');
+      }
+    }
+  }
+);
+
+canvas.addEventListener('click', () => {
+  if (hud.activeModal === null && !controller.isLocked) {
+    controller.requestLock();
+  }
+});
+
+(window as unknown as Record<string, unknown>).__konkanInspect = (
+  x: number,
+  z: number,
+  yaw: number,
+  pitch: number
+) => {
+  controller.setPose(x, z, yaw, pitch);
+};
+
+window.addEventListener('resize', () => {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  controller.camera.aspect = w / h;
+  controller.camera.updateProjectionMatrix();
+  viewModel.setAspect(w / h);
+  renderer.setSize(w, h);
+});
+
+// Initialize Title Screen and finish loading splash cleanly after first scene frame
+hud.setLoadingProgress(60);
+hud.openTitleScreen(gameState);
+
+let lastTime = performance.now();
+let firstFrameRendered = false;
+
+function animate(now: number): void {
+  requestAnimationFrame(animate);
+
+  const rawDt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  if (controller.hitStopTimer > 0) {
+    controller.hitStopTimer -= rawDt;
+    renderer.clear();
+    renderer.render(orchard.scene, controller.camera);
+    renderer.clearDepth();
+    renderer.render(viewModel.scene, viewModel.camera);
+    return;
+  }
+
+  const isTitle = hud.isTitleMode();
+  const isPlaying = hud.activeModal === null;
+
+  if (isPlaying) {
+    const { dryCompletedCount, sunsetJustReached } = gameState.tick(rawDt);
+    if (dryCompletedCount > 0) {
+      sound.playDryComplete();
+      hud.showToast(`${dryCompletedCount} cashews finished sun-drying (2.25× value)!`, 'good');
+    }
+    if (sunsetJustReached) {
+      hud.showToast('Sunset reached! Weigh harvest at the Gate Scale', 'normal');
+    }
+  }
+
+  let moveSpeed = 0;
+  if (isTitle) {
+    // Gentle scenic camera orbit showcasing Sawant Baug house, orchard, hills & sea
+    titleOrbitAngle += rawDt * 0.085;
+    const camX = Math.sin(titleOrbitAngle) * 14.5;
+    const camZ = 4.5 + Math.cos(titleOrbitAngle) * 7.5;
+    const camY = 4.4 + Math.sin(titleOrbitAngle * 1.4) * 0.5;
+    controller.camera.position.set(camX, camY, camZ);
+    controller.camera.lookAt(new THREE.Vector3(-1.0, 2.0, 14.0));
+  } else {
+    moveSpeed = controller.update(rawDt);
+  }
+
+  orchard.update(rawDt, gameState);
+  cashews.update(rawDt);
+  viewModel.update(rawDt, moveSpeed, gameState);
+  hud.update(rawDt, gameState, controller.currentContext);
+
+  renderer.clear();
+  renderer.render(orchard.scene, controller.camera);
+
+  // Render first-person tool viewmodel only during active gameplay/pause
+  if (!isTitle) {
+    renderer.clearDepth();
+    renderer.render(viewModel.scene, viewModel.camera);
+  }
+
+  if (!firstFrameRendered) {
+    firstFrameRendered = true;
+    hud.finishLoading();
+  }
+}
+
+requestAnimationFrame(animate);
