@@ -121,6 +121,7 @@ export class BucketVisualRig {
   private activeTier: BucketTier = 'paint';
   private handleFoldAlpha = 0;
   private lastPileSignature = '';
+  private readonly jumboLeftGripAnchor = new THREE.Vector3(-0.422, 0.433, 0);
 
   constructor(castShadows: boolean) {
     this.buildPaintBucket(castShadows);
@@ -324,6 +325,9 @@ export class BucketVisualRig {
       const handle = new THREE.Mesh(new THREE.TubeGeometry(gripCurve, 12, 0.014, 6, false), bandMat);
       handle.castShadow = castShadows;
       this.jumboGroup.add(handle);
+      if (sx === -1) {
+        this.jumboLeftGripAnchor.copy(gripCurve.getPoint(0.5));
+      }
     }
 
     this.root.add(this.jumboGroup);
@@ -334,6 +338,42 @@ export class BucketVisualRig {
     this.paintGroup.visible = tier === 'paint';
     this.wovenGroup.visible = tier === 'woven';
     this.jumboGroup.visible = tier === 'jumbo';
+  }
+
+  public getRimHeight(tier: BucketTier): number {
+    return TIER_SPECS[tier].height;
+  }
+
+  /**
+   * Returns the unscaled local grip position & bar/rim tube radius in BucketVisualRig.root space
+   * for attaching the player's left hand cleanly to each container tier.
+   */
+  public getCarryGripAnchor(tier: BucketTier): { position: THREE.Vector3; radius: number } {
+    const spec = TIER_SPECS[tier];
+    if (tier === 'paint') {
+      // Center of dark grip sleeve at top of raised wire bail handle
+      return {
+        position: new THREE.Vector3(0, spec.height - 0.036 + 0.2, 0),
+        radius: 0.01
+      };
+    }
+    if (tier === 'woven') {
+      // Left-front outer braided rim torus (center of tube)
+      const angle = 0.22;
+      return {
+        position: new THREE.Vector3(
+          -spec.rTop * Math.cos(angle),
+          spec.height - 0.008,
+          spec.rTop * Math.sin(angle)
+        ),
+        radius: 0.021
+      };
+    }
+    // Jumbo Cane Topli: center of left side-grip cane handle
+    return {
+      position: this.jumboLeftGripAnchor.clone(),
+      radius: 0.014
+    };
   }
 
   public setHandleFold(alpha: number): void {
