@@ -104,6 +104,67 @@ export class OrchardScene {
   }
 
   /**
+   * Resolves a ground placement position clear of laterite walls, tree trunks,
+   * the verandah plinth, the 4-walled house AABB, and courtyard stations.
+   */
+  public resolveClearGroundPosition(nx: number, nz: number, radius: number): THREE.Vector3 {
+    let x = THREE.MathUtils.clamp(nx, -25.1 + radius, 25.1 - radius);
+    let z = THREE.MathUtils.clamp(nz, -25.9 + radius, 20.7 - radius);
+
+    for (let pass = 0; pass < 2; pass++) {
+      for (const c of this.circleColliders) {
+        const dx = x - c.x;
+        const dz = z - c.z;
+        const minD = c.radius + radius;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minD * minD) {
+          if (dSq > 0.00001) {
+            const d = Math.sqrt(dSq);
+            const push = (minD - d) / d;
+            x += dx * push;
+            z += dz * push;
+          } else {
+            z -= minD;
+          }
+        }
+      }
+
+      for (const b of this.boxColliders) {
+        const closestX = THREE.MathUtils.clamp(x, b.minX, b.maxX);
+        const closestZ = THREE.MathUtils.clamp(z, b.minZ, b.maxZ);
+        const dx = x - closestX;
+        const dz = z - closestZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < radius * radius) {
+          if (dSq > 0.00001) {
+            const d = Math.sqrt(dSq);
+            const push = (radius - d) / d;
+            x += dx * push;
+            z += dz * push;
+          } else {
+            // Inside box AABB: push toward nearest exterior edge (prefer north/orchard side)
+            const distTop = Math.abs(z - b.minZ);
+            const distLeft = Math.abs(x - b.minX);
+            const distRight = Math.abs(b.maxX - x);
+            if (distTop <= distLeft && distTop <= distRight) {
+              z = b.minZ - radius;
+            } else if (distLeft <= distRight) {
+              x = b.minX - radius;
+            } else {
+              x = b.maxX + radius;
+            }
+          }
+        }
+      }
+
+      x = THREE.MathUtils.clamp(x, -25.1 + radius, 25.1 - radius);
+      z = THREE.MathUtils.clamp(z, -25.9 + radius, 20.7 - radius);
+    }
+
+    return new THREE.Vector3(x, this.getTerrainHeight(x, z), z);
+  }
+
+  /**
    * Unified 360-degree exterior terrain height:
    * - 0m inside playable orchard + 3.5m flat buffer outside perimeter wall
    * - Three inland/flank sides roll into layered 8m–34m Konkan & Sahyadri hills

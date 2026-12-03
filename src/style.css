@@ -609,8 +609,66 @@ body,
 .basket-row {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 10px;
   font-size: 12px;
-  margin-bottom: 4px;
+  margin-bottom: 5px;
+}
+
+.basket-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.basket-status {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-muted);
+}
+
+.basket-status.placed {
+  background: rgba(242, 210, 139, 0.18);
+  color: #f2d28b;
+}
+
+.basket-status.out-of-range {
+  background: rgba(245, 166, 35, 0.22);
+  color: #ffb74d;
+  border: 1px solid rgba(255, 183, 77, 0.35);
+}
+
+.bucket-marker {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: rgba(20, 14, 11, 0.78);
+  border: 1px solid rgba(242, 210, 139, 0.45);
+  color: #f2d28b;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: 16;
+}
+
+.bucket-marker.visible {
+  opacity: 1;
+}
+
+.bucket-marker.pulse {
+  border-color: #ffb74d;
+  color: #ffe082;
+  background: rgba(66, 36, 14, 0.9);
+  transform: translate(-50%, -50%) scale(1.12);
 }
 
 .basket-full {

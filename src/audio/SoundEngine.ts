@@ -1,3 +1,5 @@
+import { BucketTier } from '../game/GameState';
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -339,28 +341,218 @@ export class SoundEngine {
     }
   }
 
-  /** Dumping harvest into crate or drying mat */
-  public playDump(): void {
+  /** Hollow plastic thunk or warm woven-cane rustle-tap when placing container */
+  public playBucketPlace(tier: BucketTier): void {
+    const ctx = this.ensureReady();
+    if (!ctx || !this.noiseBuffer) return;
+
+    const now = ctx.currentTime;
+    if (tier === 'paint') {
+      // Hollow muted plastic thunk on laterite soil
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(175, now);
+      osc.frequency.exponentialRampToValueAtTime(68, now + 0.11);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(620, now);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.18, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.14);
+
+      const tap = ctx.createBufferSource();
+      tap.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(520, now);
+      bp.Q.setValueAtTime(1.5, now);
+      const tg = ctx.createGain();
+      tg.gain.setValueAtTime(0.07, now);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      tap.connect(bp);
+      bp.connect(tg);
+      tg.connect(ctx.destination);
+      tap.start(now, 0.15, 0.07);
+    } else {
+      // Warm dry woven-cane rustle-tap
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(tier === 'jumbo' ? 880 : 1080, now);
+      bp.frequency.exponentialRampToValueAtTime(520, now + 0.14);
+      bp.Q.setValueAtTime(1.2, now);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.exponentialRampToValueAtTime(0.15, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(ctx.destination);
+      src.start(now, 0.25, 0.17);
+
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(tier === 'jumbo' ? 145 : 185, now);
+      osc.frequency.exponentialRampToValueAtTime(80, now + 0.09);
+
+      const og = ctx.createGain();
+      og.gain.setValueAtTime(0.11, now);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(og);
+      og.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    }
+  }
+
+  /** Lifting container back into hand */
+  public playBucketPickup(tier: BucketTier): void {
+    const ctx = this.ensureReady();
+    if (!ctx || !this.noiseBuffer) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(tier === 'paint' ? 120 : 140, now);
+    osc.frequency.exponentialRampToValueAtTime(tier === 'paint' ? 235 : 210, now + 0.08);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.11);
+
+    if (tier !== 'paint') {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1150, now);
+      bp.Q.setValueAtTime(1.1, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.08, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(now, 0.3, 0.11);
+    }
+  }
+
+  /** Crisp cashew plop-thud whose resonance shifts as bucket fills */
+  public playCashewLandInBucket(tier: BucketTier, fillRatio: number): void {
     const ctx = this.ensureReady();
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    for (let i = 0; i < 5; i++) {
-      const t = now + i * 0.045;
+    const clampedFill = Math.min(1, Math.max(0, fillRatio));
+    const hollowBase = tier === 'paint' ? 350 : tier === 'woven' ? 265 : 230;
+    const fullBase = 165;
+    const startFreq = hollowBase + (fullBase - hollowBase) * clampedFill + (Math.random() - 0.5) * 24;
+    const endFreq = startFreq * (0.46 + clampedFill * 0.14);
+
+    const osc = ctx.createOscillator();
+    osc.type = tier === 'paint' && clampedFill < 0.45 ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.065);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1400 - clampedFill * 680, now);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.14 - clampedFill * 0.03, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  /** Gentle completion chime when bucket reaches max capacity */
+  public playBucketFullChime(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const notes = [587.33, 783.99]; // D5 -> G5
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.075;
       const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(220 + i * 35, t);
-      osc.frequency.exponentialRampToValueAtTime(110, t + 0.06);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
 
       const g = ctx.createGain();
-      g.gain.setValueAtTime(0.11, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+      g.gain.setValueAtTime(0.085, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
 
       osc.connect(g);
       g.connect(ctx.destination);
       osc.start(t);
-      osc.stop(t + 0.08);
+      osc.stop(t + 0.3);
+    });
+  }
+
+  /** Short cascading rattle of tumbling cashews when emptying at Verandah */
+  public playBucketPour(count: number): void {
+    const ctx = this.ensureReady();
+    if (!ctx || !this.noiseBuffer) return;
+
+    const now = ctx.currentTime;
+    const steps = Math.min(10, Math.max(4, Math.ceil(count * 0.6)));
+    for (let i = 0; i < steps; i++) {
+      const t = now + i * 0.036 + Math.random() * 0.012;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(210 + (i % 4) * 42 + Math.random() * 30, t);
+      osc.frequency.exponentialRampToValueAtTime(95, t + 0.055);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.1, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.075);
     }
+
+    const rustle = ctx.createBufferSource();
+    rustle.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1100, now);
+    bp.frequency.exponentialRampToValueAtTime(620, now + 0.32);
+    bp.Q.setValueAtTime(1.1, now);
+    const rg = ctx.createGain();
+    rg.gain.setValueAtTime(0.001, now);
+    rg.gain.exponentialRampToValueAtTime(0.09, now + 0.04);
+    rg.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    rustle.connect(bp);
+    bp.connect(rg);
+    rg.connect(ctx.destination);
+    rustle.start(now, 0.12, 0.36);
+  }
+
+  /** Dumping harvest into crate or drying mat */
+  public playDump(): void {
+    this.playBucketPour(8);
   }
 
   /** Gentle sun-drying complete chime */

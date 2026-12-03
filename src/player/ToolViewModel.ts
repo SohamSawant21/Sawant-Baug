@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BucketVisualRig } from '../entities/BucketManager';
 import { GameState, ToolMode } from '../game/GameState';
 
 export class ToolViewModel {
@@ -19,6 +20,8 @@ export class ToolViewModel {
   private readonly hookGroup = new THREE.Group();
   private readonly clogGroup = new THREE.Group();
   private readonly skeweredGroup = new THREE.Group();
+  private readonly leftBucketPivot = new THREE.Group();
+  private readonly bucketRig = new BucketVisualRig(false);
 
   private readonly bondaGeo: THREE.LatheGeometry;
   private readonly nutGeo: THREE.TubeGeometry;
@@ -34,6 +37,10 @@ export class ToolViewModel {
   private cleanTimer = 0;
   private grabTimer = 0;
   private hookShakeTimer = 0;
+  private bucketPourTimer = 0;
+  private bucketPulseTimer = 0;
+  private bucketCatchTimer = 0;
+  private bucketLiftAlpha = 1;
 
   private currentFlipAngle = 0;
   private targetFlipAngle = 0;
@@ -75,6 +82,35 @@ export class ToolViewModel {
 
     this.buildBareHands();
     this.buildBambooPole();
+    this.buildLeftHandBucket();
+  }
+
+  private buildLeftHandBucket(): void {
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xa46d4b, roughness: 0.72 });
+    const sleeveMat = new THREE.MeshStandardMaterial({ color: 0xf0e4cf, roughness: 0.86 });
+
+    this.leftBucketPivot.position.set(-0.30, -0.27, -0.48);
+    this.bucketRig.root.scale.setScalar(0.48);
+    this.bucketRig.setHandleFold(0);
+    this.leftBucketPivot.add(this.bucketRig.root);
+
+    // Subtle left-hand grip at the rim/handle base for grounded first-person feel
+    const leftHand = new THREE.Mesh(new THREE.SphereGeometry(0.032, 9, 7), skinMat);
+    leftHand.scale.set(0.95, 0.75, 1.15);
+    leftHand.position.set(-0.075, 0.135, 0.045);
+    this.leftBucketPivot.add(leftHand);
+
+    const leftForearm = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.036, 0.16, 10), skinMat);
+    leftForearm.rotation.set(Math.PI * 0.36, 0, -0.35);
+    leftForearm.position.set(-0.115, 0.085, 0.11);
+    this.leftBucketPivot.add(leftForearm);
+
+    const leftSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.044, 0.12, 10), sleeveMat);
+    leftSleeve.rotation.set(Math.PI * 0.36, 0, -0.35);
+    leftSleeve.position.set(-0.145, 0.045, 0.185);
+    this.leftBucketPivot.add(leftSleeve);
+
+    this.root.add(this.leftBucketPivot);
   }
 
   /**
@@ -356,6 +392,18 @@ export class ToolViewModel {
     this.targetFlipAngle = mode === 'hook' ? Math.PI : 0;
   }
 
+  public triggerBucketPour(): void {
+    this.bucketPourTimer = 0.42;
+  }
+
+  public triggerBucketPulse(): void {
+    this.bucketPulseTimer = 0.46;
+  }
+
+  public onBucketCashewLanded(): void {
+    this.bucketCatchTimer = 0.16;
+  }
+
   public getTipWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
     const pos = new THREE.Vector3(0.18, -0.12, -1.05);
     pos.applyMatrix4(mainCamera.matrixWorld);
@@ -363,7 +411,7 @@ export class ToolViewModel {
   }
 
   public getBasketWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
-    const pos = new THREE.Vector3(-0.32, -0.45, -0.45);
+    const pos = new THREE.Vector3(-0.3, -0.15, -0.48);
     pos.applyMatrix4(mainCamera.matrixWorld);
     return pos;
   }
@@ -477,6 +525,75 @@ export class ToolViewModel {
 
     this.polePivot.position.set(0.25 + offsetX, -0.22 + offsetY, -0.52 + offsetZ);
     this.polePivot.rotation.set(0.18 + rotX, -0.14 + this.currentFlipAngle, 0.06 + rotZ);
+
+    this.updateLeftBucket(dt, moveSpeed, gameState);
+  }
+
+  private updateLeftBucket(dt: number, moveSpeed: number, gameState: GameState): void {
+    const targetLift = gameState.bucketState === 'carried' ? 1 : 0;
+    this.bucketLiftAlpha = THREE.MathUtils.lerp(
+      this.bucketLiftAlpha,
+      targetLift,
+      Math.min(1, dt * 15)
+    );
+
+    this.leftBucketPivot.visible = this.bucketLiftAlpha > 0.02;
+    if (!this.leftBucketPivot.visible) return;
+
+    const tier = gameState.bucketTier;
+    this.bucketRig.syncCashewPile(tier, gameState.bucketCount, gameState.bucketCashews);
+    this.bucketRig.setHandleFold(0);
+
+    const tierScale = tier === 'jumbo' ? 0.42 : tier === 'woven' ? 0.45 : 0.49;
+    this.bucketRig.root.scale.setScalar(tierScale);
+
+    const tierOffsetX = tier === 'jumbo' ? -0.335 : tier === 'woven' ? -0.315 : -0.29;
+    const stowDropY = (1 - this.bucketLiftAlpha) * -0.28;
+    const walkSwayX = moveSpeed > 0.2 ? Math.sin(this.walkBobPhase * 0.5) * 0.008 : 0;
+    const walkSwayY = moveSpeed > 0.2 ? Math.cos(this.walkBobPhase) * 0.007 : 0;
+
+    let pourX = 0;
+    let pourY = 0;
+    let pourZ = 0;
+    let pourRotX = 0;
+    let pourRotZ = 0;
+
+    if (this.bucketPourTimer > 0) {
+      this.bucketPourTimer = Math.max(0, this.bucketPourTimer - dt);
+      const t = Math.sin((this.bucketPourTimer / 0.42) * Math.PI);
+      pourX = t * 0.16;
+      pourY = t * 0.09;
+      pourZ = -t * 0.08;
+      pourRotX = -t * 0.65;
+      pourRotZ = -t * 0.95;
+    }
+
+    let pulseScale = 1;
+    let pulseY = 0;
+    if (this.bucketPulseTimer > 0) {
+      this.bucketPulseTimer = Math.max(0, this.bucketPulseTimer - dt);
+      const p = Math.sin((this.bucketPulseTimer / 0.46) * Math.PI * 2);
+      pulseScale = 1 + Math.abs(p) * 0.09;
+      pulseY = Math.abs(p) * 0.035;
+    }
+
+    let catchY = 0;
+    if (this.bucketCatchTimer > 0) {
+      this.bucketCatchTimer = Math.max(0, this.bucketCatchTimer - dt);
+      catchY = -Math.sin((this.bucketCatchTimer / 0.16) * Math.PI) * 0.025;
+    }
+
+    this.leftBucketPivot.position.set(
+      tierOffsetX + walkSwayX + pourX,
+      -0.27 + stowDropY + walkSwayY + pourY + pulseY + catchY,
+      -0.48 + pourZ
+    );
+    this.leftBucketPivot.rotation.set(
+      0.24 + pourRotX,
+      0.22,
+      -0.1 + pourRotZ
+    );
+    this.leftBucketPivot.scale.setScalar(pulseScale);
   }
 
   private rebuildSkeweredStack(gameState: GameState): void {

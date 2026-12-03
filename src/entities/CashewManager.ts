@@ -20,10 +20,15 @@ export interface CashewEntity {
 
 interface FlyingCashew {
   mesh: THREE.Group;
+  colorType: CashewColorType;
   start: THREE.Vector3;
   end: THREE.Vector3;
   elapsed: number;
   duration: number;
+  arcHeight: number;
+  targetResolver?: () => THREE.Vector3;
+  onLand?: (colorType: CashewColorType) => void;
+  countsTowardBucket: boolean;
 }
 
 interface SplashParticle {
@@ -214,6 +219,10 @@ export class CashewManager {
 
   public respawnAll(): void {
     this.highlightedId = null;
+    for (const f of this.flyingCashews) {
+      this.scene.remove(f.mesh);
+    }
+    this.flyingCashews.length = 0;
     for (const entity of this.entities.values()) {
       this.scene.remove(entity.group);
     }
@@ -405,33 +414,122 @@ export class CashewManager {
     return best;
   }
 
+  private createMiniCashewGroup(colorType: CashewColorType, scale = 1.05): THREE.Group {
+    const g = new THREE.Group();
+    const b = new THREE.Mesh(this.bondaGeo, colorType === 'yellow' ? this.yellowMat : this.redMat);
+    const n = new THREE.Mesh(this.nutGeo, this.nutMat);
+    n.position.y = -0.1;
+    g.add(b, n);
+    g.scale.setScalar(scale);
+    return g;
+  }
+
+  public spawnTossToBucket(
+    originWorld: THREE.Vector3,
+    targetResolver: () => THREE.Vector3,
+    colorType: CashewColorType,
+    onLand: (colorType: CashewColorType) => void
+  ): void {
+    const g = this.createMiniCashewGroup(colorType, 1.05);
+    const start = originWorld.clone().add(new THREE.Vector3(0, 0.12, 0));
+    g.position.copy(start);
+    this.scene.add(g);
+
+    const initialEnd = targetResolver();
+    const dist = start.distanceTo(initialEnd);
+
+    this.flyingCashews.push({
+      mesh: g,
+      colorType,
+      start,
+      end: initialEnd,
+      elapsed: 0,
+      duration: 0.26,
+      arcHeight: Math.min(1.45, 0.48 + dist * 0.14),
+      targetResolver,
+      onLand,
+      countsTowardBucket: true
+    });
+  }
+
   public spawnFlickArc(
     originWorld: THREE.Vector3,
-    targetWorld: THREE.Vector3,
-    colors: CashewColorType[]
+    targetResolver: () => THREE.Vector3,
+    colors: CashewColorType[],
+    onEachLand?: (colorType: CashewColorType) => void
   ): void {
+    const initialEnd = targetResolver();
+    const dist = originWorld.distanceTo(initialEnd);
+    const duration = THREE.MathUtils.clamp(0.28 + dist * 0.018, 0.28, 0.48);
+    const arcHeight = THREE.MathUtils.clamp(0.55 + dist * 0.14, 0.55, 2.35);
+
     colors.forEach((col, i) => {
-      const g = new THREE.Group();
-      const b = new THREE.Mesh(this.bondaGeo, col === 'yellow' ? this.yellowMat : this.redMat);
-      const n = new THREE.Mesh(this.nutGeo, this.nutMat);
-      n.position.y = -0.1;
-      g.add(b, n);
-      g.scale.setScalar(1.05);
-      g.position.copy(originWorld);
+      const g = this.createMiniCashewGroup(col, 1.05);
+      const start = originWorld.clone().addScaledVector(new THREE.Vector3(0, 0.04, 0), i * 0.35);
+      g.position.copy(start);
       this.scene.add(g);
 
-      const jitterTarget = targetWorld.clone().add(
-        new THREE.Vector3((Math.random() - 0.5) * 0.18, 0, (Math.random() - 0.5) * 0.18)
+      const jitter = new THREE.Vector3(
+        (Math.random() - 0.5) * 0.12,
+        0,
+        (Math.random() - 0.5) * 0.12
       );
 
       this.flyingCashews.push({
         mesh: g,
-        start: originWorld.clone().addScaledVector(new THREE.Vector3(0, 0.05, 0), i * 0.35),
-        end: jitterTarget,
-        elapsed: -i * 0.025,
-        duration: 0.28
+        colorType: col,
+        start,
+        end: initialEnd.clone().add(jitter),
+        elapsed: -i * 0.055,
+        duration,
+        arcHeight,
+        targetResolver: () => targetResolver().add(jitter),
+        onLand: onEachLand,
+        countsTowardBucket: true
       });
     });
+  }
+
+  public spawnPourParticles(
+    originWorld: THREE.Vector3,
+    targetWorld: THREE.Vector3,
+    colors: CashewColorType[]
+  ): void {
+    const visualCount = Math.min(18, Math.max(4, colors.length));
+    for (let i = 0; i < visualCount; i++) {
+      const col = colors[i % Math.max(1, colors.length)] ?? (i % 2 === 0 ? 'yellow' : 'red');
+      const g = this.createMiniCashewGroup(col, 0.92);
+      const start = originWorld.clone().add(
+        new THREE.Vector3((Math.random() - 0.5) * 0.12, 0.05, (Math.random() - 0.5) * 0.12)
+      );
+      g.position.copy(start);
+      this.scene.add(g);
+
+      const end = targetWorld.clone().add(
+        new THREE.Vector3((Math.random() - 0.5) * 0.5, 0.08, (Math.random() - 0.5) * 0.42)
+      );
+
+      this.flyingCashews.push({
+        mesh: g,
+        colorType: col,
+        start,
+        end,
+        elapsed: -i * 0.022,
+        duration: 0.28 + Math.random() * 0.08,
+        arcHeight: 0.25 + Math.random() * 0.14,
+        countsTowardBucket: false
+      });
+    }
+  }
+
+  public flushPendingToBucket(): void {
+    for (let i = this.flyingCashews.length - 1; i >= 0; i--) {
+      const f = this.flyingCashews[i];
+      if (!f.countsTowardBucket) continue;
+      this.scene.remove(f.mesh);
+      this.flyingCashews.splice(i, 1);
+      f.onLand?.(f.colorType);
+    }
   }
 
   public update(dt: number): void {
@@ -461,21 +559,30 @@ export class CashewManager {
       }
     }
 
-    // Update flick-to-basket arcs
+    // Update flick-to-basket & toss-to-bucket arcs
     for (let i = this.flyingCashews.length - 1; i >= 0; i--) {
       const f = this.flyingCashews[i];
       f.elapsed += dt;
-      if (f.elapsed < 0) continue;
+      if (f.elapsed < 0) {
+        f.mesh.visible = false;
+        continue;
+      }
+      f.mesh.visible = true;
+
+      if (f.targetResolver) {
+        f.end.copy(f.targetResolver());
+      }
 
       const t = Math.min(1, f.elapsed / f.duration);
       f.mesh.position.lerpVectors(f.start, f.end, t);
-      f.mesh.position.y += Math.sin(t * Math.PI) * 0.65;
+      f.mesh.position.y += Math.sin(t * Math.PI) * f.arcHeight;
       f.mesh.rotation.x += 12 * dt;
       f.mesh.rotation.y += 8 * dt;
 
       if (t >= 1) {
         this.scene.remove(f.mesh);
         this.flyingCashews.splice(i, 1);
+        f.onLand?.(f.colorType);
       }
     }
 

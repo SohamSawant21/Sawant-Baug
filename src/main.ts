@@ -1,6 +1,7 @@
 import './style.css';
 import * as THREE from 'three';
 import { SoundEngine } from './audio/SoundEngine';
+import { BucketManager } from './entities/BucketManager';
 import { CashewManager } from './entities/CashewManager';
 import { DAY_DURATION_SECONDS, DEMO_GOAL_RUPEES, GameState, UpgradeDef } from './game/GameState';
 import { FirstPersonController } from './player/FirstPersonController';
@@ -23,19 +24,57 @@ const gameState = new GameState();
 const sound = new SoundEngine();
 const orchard = new OrchardScene();
 const cashews = new CashewManager(orchard);
+const buckets = new BucketManager(orchard);
 const viewModel = new ToolViewModel(window.innerWidth / window.innerHeight);
 
 let hud: HudManager;
 let controller: FirstPersonController;
 let titleOrbitAngle = 0.25;
 
+const canDumpAtStation = (stationPos: THREE.Vector3): boolean => {
+  if (gameState.bucketState === 'carried') return true;
+  const dist = Math.hypot(
+    gameState.placedBucketPos.x - stationPos.x,
+    gameState.placedBucketPos.z - stationPos.z
+  );
+  return dist <= 3.5;
+};
+
 const handleInteract = (type: InteractableType) => {
   switch (type) {
     case 'crate': {
+      cashews.flushPendingToBucket();
+      const hasAny = gameState.bucketCount + gameState.skewered.length > 0;
+      if (hasAny && !canDumpAtStation(orchard.cratePos)) {
+        buckets.triggerRingPulse();
+        hud.pulseBucketMarker();
+        hud.showToast('Bring your bucket within 3.5m of the Verandah Crate [E]/[G]', 'warn');
+        return;
+      }
+
+      const pourColors = [
+        ...gameState.bucketCashews,
+        ...gameState.skewered.map((s) => s.colorType)
+      ];
       const prevStep = gameState.tutorialStep;
       const dumped = gameState.dumpToCrate();
       if (dumped > 0) {
-        sound.playDump();
+        sound.playBucketPour(dumped);
+        if (gameState.bucketState === 'carried') {
+          viewModel.triggerBucketPour();
+          cashews.spawnPourParticles(
+            viewModel.getBasketWorldPosition(controller.camera),
+            orchard.cratePos.clone().add(new THREE.Vector3(0, 0.78, 0)),
+            pourColors
+          );
+        } else {
+          buckets.triggerPourToward(orchard.cratePos, gameState.placedBucketPos);
+          cashews.spawnPourParticles(
+            buckets.getRimWorldPosition(gameState),
+            orchard.cratePos.clone().add(new THREE.Vector3(0, 0.78, 0)),
+            pourColors
+          );
+        }
         hud.spawnFloatingPopup(`+${dumped} Crate`, 'good');
         hud.showToast(`Dumped ${dumped} cashews into Verandah Crate`, 'good');
         if (!gameState.tutorialCompleted && prevStep <= 1 && gameState.tutorialStep === 2) {
@@ -51,9 +90,37 @@ const handleInteract = (type: InteractableType) => {
         hud.showToast('Buy Sun-Drying Angan Mat at Workbench first', 'warn');
         return;
       }
+      cashews.flushPendingToBucket();
+      const hasAny = gameState.bucketCount + gameState.skewered.length > 0;
+      if (hasAny && !canDumpAtStation(orchard.matPos)) {
+        buckets.triggerRingPulse();
+        hud.pulseBucketMarker();
+        hud.showToast('Bring your bucket within 3.5m of the Drying Mat [E]/[G]', 'warn');
+        return;
+      }
+
+      const pourColors = [
+        ...gameState.bucketCashews,
+        ...gameState.skewered.map((s) => s.colorType)
+      ];
       const dumped = gameState.dumpToMat();
       if (dumped > 0) {
-        sound.playDump();
+        sound.playBucketPour(dumped);
+        if (gameState.bucketState === 'carried') {
+          viewModel.triggerBucketPour();
+          cashews.spawnPourParticles(
+            viewModel.getBasketWorldPosition(controller.camera),
+            orchard.matPos.clone().add(new THREE.Vector3(0, 0.14, 0)),
+            pourColors
+          );
+        } else {
+          buckets.triggerPourToward(orchard.matPos, gameState.placedBucketPos);
+          cashews.spawnPourParticles(
+            buckets.getRimWorldPosition(gameState),
+            orchard.matPos.clone().add(new THREE.Vector3(0, 0.14, 0)),
+            pourColors
+          );
+        }
         hud.spawnFloatingPopup(`+${dumped} Mat`, 'gold');
         hud.showToast(`Spread ${dumped} cashews on Sun-Drying Mat (25s)`, 'good');
       } else if (gameState.matDryingCount > 0) {
@@ -69,6 +136,7 @@ const handleInteract = (type: InteractableType) => {
       break;
     }
     case 'scale': {
+      cashews.flushPendingToBucket();
       controller.releaseLock();
       const prevStep = gameState.tutorialStep;
       const summary = gameState.settleEveningSale();
@@ -185,6 +253,7 @@ controller = new FirstPersonController(
   canvas,
   orchard,
   cashews,
+  buckets,
   gameState,
   viewModel,
   sound,
@@ -212,7 +281,8 @@ controller = new FirstPersonController(
       } else {
         hud.showToast('Step complete! Check your Orchard Checklist.', 'good');
       }
-    }
+    },
+    onPulseBucketMarker: () => hud.pulseBucketMarker()
   }
 );
 
@@ -291,8 +361,9 @@ function animate(now: number): void {
 
   orchard.update(rawDt, gameState);
   cashews.update(rawDt);
+  buckets.update(rawDt, gameState);
   viewModel.update(rawDt, moveSpeed, gameState);
-  hud.update(rawDt, gameState, controller.currentContext);
+  hud.update(rawDt, gameState, controller.currentContext, controller.camera);
 
   renderer.clear();
   renderer.render(orchard.scene, controller.camera);
