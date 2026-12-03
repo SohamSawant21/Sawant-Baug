@@ -463,6 +463,9 @@ export class BucketManager {
     forwardDir: THREE.Vector3,
     gameState: GameState
   ): THREE.Vector3 {
+    if (!gameState.hasBucket) {
+      return playerPos.clone();
+    }
     const fwdXZ = new THREE.Vector3(forwardDir.x, 0, forwardDir.z);
     if (fwdXZ.lengthSq() < 0.0001) {
       fwdXZ.set(0, 0, -1);
@@ -508,7 +511,7 @@ export class BucketManager {
   }
 
   public update(dt: number, gameState: GameState): void {
-    const isPlaced = gameState.bucketState === 'placed';
+    const isPlaced = gameState.hasBucket && gameState.bucketState === 'placed';
     this.placedGroup.visible = isPlaced;
     if (!isPlaced) return;
 

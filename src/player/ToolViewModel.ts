@@ -22,6 +22,8 @@ export class ToolViewModel {
   private readonly skeweredGroup = new THREE.Group();
   private readonly leftBucketPivot = new THREE.Group();
   private readonly bucketRig = new BucketVisualRig(false);
+  private readonly leftHandfulPivot = new THREE.Group();
+  private readonly leftHandCashewSlots: { group: THREE.Group; bonda: THREE.Mesh }[] = [];
 
   private readonly bondaGeo: THREE.LatheGeometry;
   private readonly nutGeo: THREE.TubeGeometry;
@@ -40,11 +42,15 @@ export class ToolViewModel {
   private bucketPourTimer = 0;
   private bucketPulseTimer = 0;
   private bucketCatchTimer = 0;
-  private bucketLiftAlpha = 1;
+  private bucketLiftAlpha = 0;
+  private leftHandLiftAlpha = 0;
+  private leftHandCatchTimer = 0;
+  private leftHandDumpTimer = 0;
 
   private currentFlipAngle = 0;
   private targetFlipAngle = 0;
   private lastSkewerSignature = '';
+  private lastHandfulSignature = '';
 
   constructor(aspect: number) {
     this.scene = new THREE.Scene();
@@ -83,6 +89,115 @@ export class ToolViewModel {
     this.buildBareHands();
     this.buildBambooPole();
     this.buildLeftHandBucket();
+    this.buildLeftHandful();
+  }
+
+  private buildLeftHandful(): void {
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xa46d4b, roughness: 0.72 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: 0xf0e4cf, roughness: 0.86 });
+    const cuffMat = new THREE.MeshStandardMaterial({ color: 0xe2d2b5, roughness: 0.88 });
+
+    this.leftHandfulPivot.position.set(-0.22, -0.16, -0.42);
+    this.leftHandfulPivot.rotation.set(0.22, -0.24, -0.28);
+    this.leftHandfulPivot.visible = false;
+
+    // Left forearm + rolled sleeve entering from bottom-left
+    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.052, 0.16, 10), shirtMat);
+    sleeve.rotation.set(Math.PI * 0.42, 0, -0.32);
+    sleeve.position.set(-0.135, -0.075, 0.22);
+    this.leftHandfulPivot.add(sleeve);
+
+    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.011, 7, 12), cuffMat);
+    cuff.rotation.set(Math.PI * 0.42, 0, -0.32);
+    cuff.position.set(-0.105, -0.048, 0.155);
+    this.leftHandfulPivot.add(cuff);
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.039, 0.17, 10), skinMat);
+    forearm.rotation.set(Math.PI * 0.42, 0, -0.32);
+    forearm.position.set(-0.065, -0.028, 0.095);
+    this.leftHandfulPivot.add(forearm);
+
+    const wrist = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), skinMat);
+    wrist.scale.set(1.05, 0.72, 1.15);
+    wrist.position.set(-0.02, -0.008, 0.035);
+    this.leftHandfulPivot.add(wrist);
+
+    // Cupped palm facing upward/inward
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), skinMat);
+    palm.scale.set(1.08, 0.38, 1.14);
+    palm.position.set(0.005, -0.008, -0.015);
+    this.leftHandfulPivot.add(palm);
+
+    // 4 curled fingers cradling the front/outer lip of the cupped hand
+    const fingerOffsets = [
+      { x: -0.034, z: -0.058, len: 0.042, r: 0.0085 },
+      { x: -0.012, z: -0.064, len: 0.046, r: 0.0088 },
+      { x: 0.011, z: -0.062, len: 0.042, r: 0.0084 },
+      { x: 0.032, z: -0.054, len: 0.035, r: 0.0076 }
+    ];
+    for (const f of fingerOffsets) {
+      const fRoot = new THREE.Group();
+      fRoot.position.set(f.x, -0.005, f.z);
+      fRoot.rotation.x = 0.72; // curl up toward camera to form a cup
+
+      const seg1 = new THREE.Mesh(new THREE.CylinderGeometry(f.r * 0.84, f.r, f.len * 0.56, 7), skinMat);
+      seg1.rotation.x = Math.PI / 2;
+      seg1.position.z = -f.len * 0.28;
+      fRoot.add(seg1);
+
+      const tipJoint = new THREE.Group();
+      tipJoint.position.z = -f.len * 0.56;
+      tipJoint.rotation.x = 0.68;
+
+      const seg2 = new THREE.Mesh(new THREE.CylinderGeometry(f.r * 0.65, f.r * 0.84, f.len * 0.44, 7), skinMat);
+      seg2.rotation.x = Math.PI / 2;
+      seg2.position.z = -f.len * 0.22;
+      tipJoint.add(seg2);
+
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(f.r * 0.65, 6, 5), skinMat);
+      tip.position.z = -f.len * 0.44;
+      tipJoint.add(tip);
+
+      fRoot.add(tipJoint);
+      this.leftHandfulPivot.add(fRoot);
+    }
+
+    // Thumb tucked along inner-right edge of cupped palm
+    const thumb = new THREE.Group();
+    thumb.position.set(0.046, 0.0, 0.0);
+    thumb.rotation.set(0.45, -0.55, -0.55);
+    const tSeg = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.044, 7), skinMat);
+    tSeg.rotation.x = Math.PI / 2;
+    tSeg.position.z = -0.022;
+    thumb.add(tSeg);
+    const tTip = new THREE.Mesh(new THREE.SphereGeometry(0.008, 6, 5), skinMat);
+    tTip.position.z = -0.044;
+    thumb.add(tTip);
+    this.leftHandfulPivot.add(thumb);
+
+    // 5 visible cashew slots cradled inside the cupped palm
+    const cashewPositions: [number, number, number, number][] = [
+      [0.0, 0.024, -0.018, 0.3],
+      [-0.027, 0.026, -0.002, 1.4],
+      [0.025, 0.026, 0.002, 2.3],
+      [-0.011, 0.049, -0.012, 0.9],
+      [0.015, 0.048, -0.025, 2.8]
+    ];
+    for (const [cx, cy, cz, rotY] of cashewPositions) {
+      const slot = new THREE.Group();
+      const bonda = new THREE.Mesh(this.bondaGeo, this.yellowMat);
+      const nut = new THREE.Mesh(this.nutGeo, this.nutMat);
+      nut.position.y = -0.05;
+      slot.add(bonda, nut);
+      slot.scale.setScalar(0.6);
+      slot.position.set(cx, cy, cz);
+      slot.rotation.set(0.85, rotY, 0.25);
+      slot.visible = false;
+      this.leftHandfulPivot.add(slot);
+      this.leftHandCashewSlots.push({ group: slot, bonda });
+    }
+
+    this.root.add(this.leftHandfulPivot);
   }
 
   private buildLeftHandBucket(): void {
@@ -404,6 +519,14 @@ export class ToolViewModel {
     this.bucketCatchTimer = 0.16;
   }
 
+  public onLeftHandCashewAdded(): void {
+    this.leftHandCatchTimer = 0.16;
+  }
+
+  public triggerLeftHandDump(): void {
+    this.leftHandDumpTimer = 0.34;
+  }
+
   public getTipWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
     const pos = new THREE.Vector3(0.18, -0.12, -1.05);
     pos.applyMatrix4(mainCamera.matrixWorld);
@@ -412,6 +535,12 @@ export class ToolViewModel {
 
   public getBasketWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
     const pos = new THREE.Vector3(-0.3, -0.15, -0.48);
+    pos.applyMatrix4(mainCamera.matrixWorld);
+    return pos;
+  }
+
+  public getLeftHandWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
+    const pos = new THREE.Vector3(-0.25, -0.18, -0.44);
     pos.applyMatrix4(mainCamera.matrixWorld);
     return pos;
   }
@@ -527,9 +656,84 @@ export class ToolViewModel {
     this.polePivot.rotation.set(0.18 + rotX, -0.14 + this.currentFlipAngle, 0.06 + rotZ);
 
     this.updateLeftBucket(dt, moveSpeed, gameState);
+    this.updateLeftHandful(dt, moveSpeed, gameState);
+  }
+
+  private updateLeftHandful(dt: number, moveSpeed: number, gameState: GameState): void {
+    if (gameState.hasBucket) {
+      this.leftHandLiftAlpha = 0;
+      this.leftHandfulPivot.visible = false;
+      return;
+    }
+
+    const targetLift = gameState.carriedCashews > 0 || this.leftHandDumpTimer > 0 ? 1 : 0;
+    this.leftHandLiftAlpha = THREE.MathUtils.lerp(
+      this.leftHandLiftAlpha,
+      targetLift,
+      Math.min(1, dt * 15)
+    );
+
+    this.leftHandfulPivot.visible = this.leftHandLiftAlpha > 0.02;
+    if (!this.leftHandfulPivot.visible) return;
+
+    const sig = gameState.bucketCashews.slice(0, 5).map((c) => c[0]).join('');
+    if (sig !== this.lastHandfulSignature) {
+      this.lastHandfulSignature = sig;
+      for (let i = 0; i < this.leftHandCashewSlots.length; i++) {
+        const slot = this.leftHandCashewSlots[i];
+        if (i < gameState.carriedCashews) {
+          slot.group.visible = true;
+          const col = gameState.bucketCashews[i] ?? 'yellow';
+          slot.bonda.material = col === 'yellow' ? this.yellowMat : this.redMat;
+        } else {
+          slot.group.visible = false;
+        }
+      }
+    }
+
+    const stowDropY = (1 - this.leftHandLiftAlpha) * -0.24;
+    const walkSwayX = moveSpeed > 0.2 ? Math.sin(this.walkBobPhase * 0.5) * 0.007 : 0;
+    const walkSwayY = moveSpeed > 0.2 ? Math.cos(this.walkBobPhase) * 0.006 : 0;
+
+    let catchY = 0;
+    if (this.leftHandCatchTimer > 0) {
+      this.leftHandCatchTimer = Math.max(0, this.leftHandCatchTimer - dt);
+      catchY = -Math.sin((this.leftHandCatchTimer / 0.16) * Math.PI) * 0.02;
+    }
+
+    let dumpX = 0;
+    let dumpY = 0;
+    let dumpZ = 0;
+    let dumpRotX = 0;
+    let dumpRotZ = 0;
+    if (this.leftHandDumpTimer > 0) {
+      this.leftHandDumpTimer = Math.max(0, this.leftHandDumpTimer - dt);
+      const t = Math.sin((this.leftHandDumpTimer / 0.34) * Math.PI);
+      dumpX = t * 0.14;
+      dumpY = -t * 0.03;
+      dumpZ = -t * 0.1;
+      dumpRotX = -t * 0.55;
+      dumpRotZ = -t * 0.72;
+    }
+
+    this.leftHandfulPivot.position.set(
+      -0.22 + walkSwayX + dumpX,
+      -0.16 + stowDropY + walkSwayY + catchY + dumpY,
+      -0.42 + dumpZ
+    );
+    this.leftHandfulPivot.rotation.set(
+      0.22 + dumpRotX,
+      -0.24,
+      -0.28 + dumpRotZ
+    );
   }
 
   private updateLeftBucket(dt: number, moveSpeed: number, gameState: GameState): void {
+    if (!gameState.hasBucket) {
+      this.bucketLiftAlpha = 0;
+      this.leftBucketPivot.visible = false;
+      return;
+    }
     const targetLift = gameState.bucketState === 'carried' ? 1 : 0;
     this.bucketLiftAlpha = THREE.MathUtils.lerp(
       this.bucketLiftAlpha,

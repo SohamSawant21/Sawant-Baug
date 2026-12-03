@@ -2,10 +2,12 @@ import * as THREE from 'three';
 
 export type ToolMode = 'nail' | 'hook';
 export type CashewColorType = 'yellow' | 'red';
+export type ContainerTier = 'none' | 'paintBucket' | 'wovenTopli' | 'jumboTopli';
 export type BucketTier = 'paint' | 'woven' | 'jumbo';
 export type BucketPlacementState = 'carried' | 'placed';
 
 export type UpgradeId =
+  | 'paint_bucket'
   | 'bamboo_nail'
   | 'long_nail'
   | 'woven_topli'
@@ -26,63 +28,71 @@ export interface UpgradeDef {
 
 export const UPGRADES: UpgradeDef[] = [
   {
-    id: 'bamboo_nail',
-    name: 'Bamboo Pole + 3" Nail',
-    cost: 80,
-    description: 'Stand upright to jab & skewer up to 3 cashews at 3.4m reach.'
-  },
-  {
-    id: 'long_nail',
-    name: 'Long Kebab Nail',
-    cost: 180,
-    description: 'Increases nail skewer capacity 3 → 6 and adds +0.6m reach.',
-    requires: 'bamboo_nail'
-  },
-  {
-    id: 'woven_topli',
-    name: 'Woven Bamboo Topli',
-    cost: 150,
-    description: 'Replaces tiny paint bucket; increases carry capacity 15 → 60.'
+    id: 'paint_bucket',
+    name: 'Paint Bucket',
+    cost: 110,
+    description: 'Carry 15 cashews & place under trees with [G] (4.5m toss radius).'
   },
   {
     id: 'konkan_chappals',
     name: 'Sturdy Konkan Chappals',
-    cost: 140,
+    cost: 160,
     description: 'Increases walk speed across the laterite orchard by +35%.'
+  },
+  {
+    id: 'bamboo_nail',
+    name: 'Bamboo Pole + 3" Nail',
+    cost: 220,
+    description: 'Stand tall to skewer 3 cashews per jab and flick them into your bucket.',
+    requires: 'paint_bucket'
+  },
+  {
+    id: 'woven_topli',
+    name: 'Woven Bamboo Topli',
+    cost: 260,
+    description: 'Carry 60 cashews with a wider 6.5m toss radius.',
+    requires: 'paint_bucket'
+  },
+  {
+    id: 'long_nail',
+    name: 'Long Kebab Nail',
+    cost: 280,
+    description: 'Increases nail skewer capacity 3 → 6 and adds +0.6m reach.',
+    requires: 'bamboo_nail'
   },
   {
     id: 'spring_flick',
     name: 'Spring-Flick Trigger',
-    cost: 260,
-    description: 'Auto-flicks full nail stacks straight into your carried or distant bucket (+25% jab speed).',
+    cost: 360,
+    description: 'Auto-flicks full stacks straight into carried or distant bucket (+25% jab speed).',
     requires: 'bamboo_nail'
   },
   {
     id: 'branch_hook',
     name: 'Branch-Shaker Iron Hook',
-    cost: 320,
-    description: 'Press Q to flip pole and shake tree branches, raining 8–12 ripe cashews.',
+    cost: 420,
+    description: 'Press [Q] to flip pole and shake tree branches, raining 8–12 ripe cashews.',
     requires: 'bamboo_nail'
   },
   {
     id: 'drying_mat',
     name: 'Sun-Drying Angan Mat',
-    cost: 380,
-    description: 'Unlocks courtyard drying mat (25s dry time) for 2.25× nut value (₹180/kg).'
-  },
-  {
-    id: 'multi_prong',
-    name: 'Multi-Prong Fork Tip',
-    cost: 650,
-    description: 'Increases nail capacity to 10 and adds slight auto-magnet assist for bondas.',
-    requires: 'long_nail'
+    cost: 480,
+    description: 'Dry nuts on the courtyard mat (25s) for 2.25× value (₹180/kg).'
   },
   {
     id: 'jumbo_topli',
     name: 'Jumbo Cane Topli',
-    cost: 420,
-    description: 'Expands carry capacity 60 → 150 for sweeping full orchard rows.',
+    cost: 650,
+    description: 'Carry 150 cashews with an 8.0m toss radius for sweeping orchard rows.',
     requires: 'woven_topli'
+  },
+  {
+    id: 'multi_prong',
+    name: 'Multi-Prong Fork Tip',
+    cost: 750,
+    description: 'Increases nail capacity to 10 + mild bonda magnet assist.',
+    requires: 'long_nail'
   }
 ];
 
@@ -157,7 +167,7 @@ export class GameState {
   public upperTerraceUnlocked = false;
   public endlessMode = false;
 
-  // Interactive Tutorial State (0..4 active steps, 5 = done)
+  // Interactive Tutorial State (0..5 active steps, 6 = done)
   public tutorialStep = 0;
   public tutorialPickedCount = 0;
   public tutorialCompleted = false;
@@ -169,6 +179,21 @@ export class GameState {
 
   public hasUpgrade(id: UpgradeId): boolean {
     return this.unlocked.has(id);
+  }
+
+  public get containerTier(): ContainerTier {
+    if (this.unlocked.has('jumbo_topli')) return 'jumboTopli';
+    if (this.unlocked.has('woven_topli')) return 'wovenTopli';
+    if (this.unlocked.has('paint_bucket')) return 'paintBucket';
+    return 'none';
+  }
+
+  public get hasBucket(): boolean {
+    return this.containerTier !== 'none';
+  }
+
+  public get carriedCashews(): number {
+    return this.bucketCount;
   }
 
   public get hasBambooStick(): boolean {
@@ -188,9 +213,16 @@ export class GameState {
   }
 
   public get carryCapacity(): number {
-    if (this.unlocked.has('jumbo_topli')) return 150;
-    if (this.unlocked.has('woven_topli')) return 60;
-    return 15;
+    switch (this.containerTier) {
+      case 'jumboTopli':
+        return 150;
+      case 'wovenTopli':
+        return 60;
+      case 'paintBucket':
+        return 15;
+      case 'none':
+        return 5;
+    }
   }
 
   public get bucketTier(): BucketTier {
@@ -200,15 +232,29 @@ export class GameState {
   }
 
   public get bucketName(): string {
-    if (this.unlocked.has('jumbo_topli')) return 'Jumbo Cane Topli';
-    if (this.unlocked.has('woven_topli')) return 'Woven Bamboo Topli';
-    return 'Paint Bucket';
+    switch (this.containerTier) {
+      case 'jumboTopli':
+        return 'Jumbo Cane Topli';
+      case 'wovenTopli':
+        return 'Woven Bamboo Topli';
+      case 'paintBucket':
+        return 'Paint Bucket';
+      case 'none':
+        return 'Bare Hands';
+    }
   }
 
   public get bucketTossRadius(): number {
-    if (this.unlocked.has('jumbo_topli')) return 8.0;
-    if (this.unlocked.has('woven_topli')) return 6.5;
-    return 4.5;
+    switch (this.containerTier) {
+      case 'jumboTopli':
+        return 8.0;
+      case 'wovenTopli':
+        return 6.5;
+      case 'paintBucket':
+        return 4.5;
+      case 'none':
+        return 0;
+    }
   }
 
   public getEffectiveFlickRadius(): number {
@@ -281,14 +327,14 @@ export class GameState {
   }
 
   /**
-   * Advances tutorial step 0 when picking fallen cashews by hand.
+   * Advances tutorial step 0 when picking 5 fallen cashews by hand.
    * Returns true if step 0 just completed.
    */
   public recordBarePick(): boolean {
     if (this.tutorialCompleted || this.tutorialStep !== 0) return false;
     this.tutorialPickedCount = Math.min(5, this.tutorialPickedCount + 1);
     if (this.tutorialPickedCount >= 5) {
-      this.tutorialStep = 1;
+      this.tutorialStep = this.crateWetCount >= 15 ? 2 : 1;
       this.save();
       return true;
     }
@@ -296,19 +342,19 @@ export class GameState {
   }
 
   /**
-   * Completes final tutorial step (step 4) when player flicks skewered cashews.
+   * Completes final tutorial step (step 5) when player flicks skewered cashews.
    * Returns true if tutorial just finished.
    */
   public recordSkewerFlick(): boolean {
-    if (this.tutorialCompleted || this.tutorialStep !== 4) return false;
-    this.tutorialStep = 5;
+    if (this.tutorialCompleted || this.tutorialStep !== 5) return false;
+    this.tutorialStep = 6;
     this.tutorialCompleted = true;
     this.save();
     return true;
   }
 
   public skipTutorial(): void {
-    this.tutorialStep = 5;
+    this.tutorialStep = 6;
     this.tutorialCompleted = true;
     this.save();
   }
@@ -323,8 +369,14 @@ export class GameState {
     if (!this.canBuyUpgrade(def)) return false;
     this.balance -= def.cost;
     this.unlocked.add(def.id);
-    if (!this.tutorialCompleted && def.id === 'bamboo_nail' && this.tutorialStep <= 3) {
-      this.tutorialStep = 4;
+    if (def.id === 'paint_bucket') {
+      // Keep any 1–5 cashews currently held in bare hands and transfer them into the Paint Bucket
+      this.bucketState = 'carried';
+      if (!this.tutorialCompleted && this.tutorialStep <= 3) {
+        this.tutorialStep = this.hasBambooStick ? 5 : 4;
+      }
+    } else if (!this.tutorialCompleted && def.id === 'bamboo_nail' && this.tutorialStep <= 4) {
+      this.tutorialStep = 5;
     }
     this.save();
     return true;
@@ -429,7 +481,7 @@ export class GameState {
     this.bucketCount = 0;
     this.bucketCashews = [];
     this.pendingBucketCount = 0;
-    if (!this.tutorialCompleted && this.tutorialStep <= 1) {
+    if (!this.tutorialCompleted && this.tutorialStep <= 1 && this.crateWetCount >= 15) {
       this.tutorialStep = 2;
       this.save();
     }
@@ -491,19 +543,16 @@ export class GameState {
 
     const wetEarnings = Math.round(wetKg * WET_PRICE_PER_KG);
     const driedEarnings = Math.round(driedKg * DRIED_PRICE_PER_KG);
-    // Ensure a new player completing the Day 1 tutorial sale with 5 cashews reaches ₹80 for the Bamboo Pole
-    const tutorialStipend =
-      !this.tutorialCompleted && this.tutorialStep === 2 && wetEarnings + driedEarnings > 0 && wetEarnings + driedEarnings < 80
-        ? 80 - (wetEarnings + driedEarnings)
-        : 0;
-    const totalEarnings = wetEarnings + driedEarnings + tutorialStipend;
+    const totalEarnings = wetEarnings + driedEarnings;
 
     this.balance += totalEarnings;
     this.totalRupeesEarned += totalEarnings;
 
-    if (!this.tutorialCompleted && this.tutorialStep === 2 && totalEarnings > 0) {
-      this.tutorialStep = this.hasBambooStick ? 4 : 3;
-      this.save();
+    if (!this.tutorialCompleted && this.tutorialStep <= 2 && totalEarnings > 0) {
+      if (this.tutorialStep === 2 || this.balance >= 110 || this.hasBucket) {
+        this.tutorialStep = this.hasBambooStick ? 5 : this.hasBucket ? 4 : 3;
+        this.save();
+      }
     }
 
     return {
@@ -513,7 +562,7 @@ export class GameState {
       wetKg,
       driedKg,
       totalKg,
-      wetEarnings: wetEarnings + tutorialStipend,
+      wetEarnings,
       driedEarnings,
       totalEarnings
     };
@@ -576,6 +625,15 @@ export class GameState {
       if (Array.isArray(data.unlocked)) {
         this.unlocked = new Set(data.unlocked);
       }
+      // Migrate older saves that unlocked Bamboo Pole or Toplis before Paint Bucket existed
+      if (
+        (this.unlocked.has('bamboo_nail') ||
+          this.unlocked.has('woven_topli') ||
+          this.unlocked.has('jumbo_topli')) &&
+        !this.unlocked.has('paint_bucket')
+      ) {
+        this.unlocked.add('paint_bucket');
+      }
       if (typeof data.totalCashewsSkewered === 'number') {
         this.totalCashewsSkewered = data.totalCashewsSkewered;
       }
@@ -596,6 +654,13 @@ export class GameState {
       }
       if (typeof data.tutorialStep === 'number') {
         this.tutorialStep = data.tutorialStep;
+      }
+      if (!this.tutorialCompleted) {
+        if (this.hasBambooStick) {
+          this.tutorialStep = Math.max(this.tutorialStep, 5);
+        } else if (this.hasBucket) {
+          this.tutorialStep = Math.max(this.tutorialStep, 4);
+        }
       }
       this.bucketState = 'carried';
       this.placedBucketPos.set(0, 0, 0);

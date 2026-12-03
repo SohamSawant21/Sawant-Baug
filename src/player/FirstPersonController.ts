@@ -217,6 +217,12 @@ export class FirstPersonController {
   }
 
   private toggleBucketPlacement(): void {
+    if (!this.gameState.hasBucket) {
+      this.callbacks.onFloatingPopup('No Bucket!', 'warn');
+      this.callbacks.onToast('Buy the Paint Bucket (₹110) at the Workbench first', 'warn');
+      return;
+    }
+
     if (this.gameState.bucketState === 'carried') {
       const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       this.buckets.placeBucket(this.camera.position, forward, this.gameState);
@@ -242,7 +248,7 @@ export class FirstPersonController {
   }
 
   private pickUpPlacedBucket(): void {
-    if (this.gameState.bucketState !== 'placed') return;
+    if (!this.gameState.hasBucket || this.gameState.bucketState !== 'placed') return;
     this.buckets.pickupBucket(this.gameState);
     this.sound.playBucketPickup(this.gameState.bucketTier);
     this.callbacks.onToast(`Picked up ${this.gameState.bucketName}`, 'good');
@@ -364,7 +370,7 @@ export class FirstPersonController {
   }
 
   private handlePrimaryAction(): void {
-    // Phase 1: Bare Hands
+    // Phase 0 (Bare Hands) & Phase 1 (Paint Bucket, no Bamboo Pole)
     if (!this.gameState.hasBambooStick) {
       const hit = this.raycastCashew(2.2);
       if (!hit) {
@@ -387,6 +393,44 @@ export class FirstPersonController {
         return;
       }
 
+      // Phase 0: Bare-handed collection directly into player's cupped left hand (max 5)
+      if (!this.gameState.hasBucket) {
+        if (this.gameState.remainingBucketSpace <= 0) {
+          this.callbacks.onFloatingPopup('Hands Full (5/5)', 'warn');
+          this.callbacks.onToast('Hands full (5/5) — Dump at Verandah Crate [E]', 'warn');
+          return;
+        }
+
+        this.viewModel.triggerGrab();
+        const entity = this.cashews.removeCashew(hit.cashewId);
+        if (!entity) return;
+
+        const prevCount = this.gameState.bucketCount;
+        const added = this.gameState.commitCashewToBucket(entity.colorType, false);
+        if (!added) return;
+
+        this.cashews.spawnJuiceBurst(entity.group.position, entity.colorType);
+        this.sound.playPickBare();
+        this.viewModel.onLeftHandCashewAdded();
+        this.pitchKick = -0.012;
+        this.callbacks.onFloatingPopup('+1', 'good');
+
+        if (this.gameState.recordBarePick()) {
+          this.callbacks.onTutorialStepComplete(false);
+        }
+
+        if (
+          prevCount < this.gameState.carryCapacity &&
+          this.gameState.bucketCount >= this.gameState.carryCapacity
+        ) {
+          this.sound.playBucketFullChime();
+          this.callbacks.onFloatingPopup('HANDS FULL (5/5)', 'gold');
+          this.callbacks.onToast('Hands full (5/5) — Dump at Verandah Crate [E]', 'warn');
+        }
+        return;
+      }
+
+      // Phase 1: Placeable Tree-Side Bucket flow
       if (this.gameState.bucketState === 'carried') {
         this.viewModel.triggerBucketPulse();
         this.callbacks.onFloatingPopup('Place Bucket [G]', 'warn');
@@ -626,7 +670,23 @@ export class FirstPersonController {
       }
 
       if (!this.gameState.hasBambooStick) {
-        if (!this.gameState.isCrouching) {
+        if (!this.gameState.hasBucket) {
+          if (this.gameState.remainingBucketSpace <= 0) {
+            this.currentContext = {
+              kind: 'default',
+              hint: 'Hands full (5/5) — Dump at Verandah Crate [E]'
+            };
+          } else if (!this.gameState.isCrouching) {
+            this.currentContext = { kind: 'default', hint: '[Crouch to Pick]' };
+          } else if (hit.part === 'rotten') {
+            this.currentContext = { kind: 'rotten', hint: 'Rotten!' };
+          } else {
+            this.currentContext = {
+              kind: 'bonda',
+              hint: `Pick Cashew (${this.gameState.bucketCount}/5)`
+            };
+          }
+        } else if (!this.gameState.isCrouching) {
           this.currentContext = { kind: 'default', hint: '[Crouch to Pick]' };
         } else if (hit.part === 'rotten') {
           this.currentContext = { kind: 'rotten', hint: 'Rotten!' };
@@ -663,6 +723,9 @@ export class FirstPersonController {
     switch (type) {
       case 'crate':
         if (hasHarvest) {
+          if (!this.gameState.hasBucket) {
+            return '[E] Dump Handful';
+          }
           if (
             this.gameState.bucketState === 'placed' &&
             this.xzDist(this.gameState.placedBucketPos, this.orchard.cratePos) > 3.5
@@ -757,6 +820,7 @@ export class FirstPersonController {
 
     const groundY = this.orchard.getTerrainHeight(this.camera.position.x, this.camera.position.z);
     this.camera.position.y = groundY + this.eyeHeight;
+    this.camera.updateMatrixWorld();
 
     this.updateContextRaycast();
     return moveSpeed;

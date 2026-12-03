@@ -1856,7 +1856,10 @@ export class OrchardScene {
           3.95 + Math.sin(t * 3.4) * 0.14,
           this.scalePos.z
         );
-      } else if (gameState.tutorialStep === 3) {
+      } else if (
+        gameState.tutorialStep === 3 ||
+        (gameState.tutorialStep === 4 && gameState.balance >= 220)
+      ) {
         this.tutorialMarkerGroup.visible = true;
         this.tutorialMarkerGroup.position.set(
           this.workbenchPos.x,

@@ -550,6 +550,31 @@ export class SoundEngine {
     rustle.start(now, 0.12, 0.36);
   }
 
+  /** Soft cascading fruit-thuds when dropping a bare handful into the Verandah Crate */
+  public playHandfulDump(count: number): void {
+    const ctx = this.ensureReady();
+    if (!ctx || !this.noiseBuffer) return;
+
+    const now = ctx.currentTime;
+    const thuds = Math.min(5, Math.max(1, count));
+    for (let i = 0; i < thuds; i++) {
+      const t = now + i * 0.045 + Math.random() * 0.015;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(175 + (i % 3) * 28 + Math.random() * 20, t);
+      osc.frequency.exponentialRampToValueAtTime(72, t + 0.065);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.12, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.085);
+    }
+  }
+
   /** Dumping harvest into crate or drying mat */
   public playDump(): void {
     this.playBucketPour(8);

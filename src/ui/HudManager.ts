@@ -67,6 +67,7 @@ export class HudManager {
   private posturePillEl!: HTMLElement;
   private sunsetBannerEl!: HTMLElement;
 
+  private toolHeaderEl!: HTMLElement;
   private toolBadgeEl!: HTMLElement;
   private clogBadgeEl!: HTMLElement;
   private skewerRowEl!: HTMLElement;
@@ -77,6 +78,7 @@ export class HudManager {
   private basketFillEl!: HTMLElement;
   private bucketMarkerEl!: HTMLElement;
   private keybindLegendEl!: HTMLElement;
+  private kbBucketEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
   private pauseMuteBtnEl!: HTMLButtonElement;
 
@@ -188,13 +190,13 @@ export class HudManager {
       <div class="posture-pill gameplay-hud" id="hud-posture-pill">Crouching</div>
 
       <div class="hud-panel hud-bottom-left gameplay-hud" id="hud-keybinds">
-        <div><kbd>WASD</kbd> Move · <kbd>C</kbd>/<kbd>Ctrl</kbd>/<kbd>Shift</kbd> Crouch · <kbd>G</kbd> Place / Pick Bucket</div>
+        <div><kbd>WASD</kbd> Move · <kbd>C</kbd>/<kbd>Ctrl</kbd>/<kbd>Shift</kbd> Crouch<span id="hud-kb-bucket" style="display:none"> · <kbd>G</kbd> Place / Pick Bucket</span></div>
         <div><kbd>LMB</kbd> Pick / Jab / Shake · <kbd>RMB</kbd>/<kbd>R</kbd>/<kbd>F</kbd> Flick</div>
         <div><kbd>Q</kbd> Flip Hook · <kbd>E</kbd> Interact · <kbd>B</kbd> Shop</div>
       </div>
 
       <div class="hud-panel hud-bottom-right gameplay-hud">
-        <div class="tool-header">
+        <div class="tool-header" id="hud-tool-header" style="display:none">
           <span class="tool-badge" id="hud-tool-badge">Bare Hands</span>
           <span class="clog-badge" id="hud-clog-badge" style="display:none">CLOGGED [RMB/R]</span>
         </div>
@@ -205,10 +207,10 @@ export class HudManager {
         <div>
           <div class="basket-row">
             <span class="basket-title-wrap">
-              <span id="hud-basket-label">Paint Bucket</span>
-              <span class="basket-status" id="hud-basket-status">In Hand</span>
+              <span id="hud-basket-label">Bare Hands</span>
+              <span class="basket-status" id="hud-basket-status" style="display:none">In Hand</span>
             </span>
-            <span id="hud-basket-count">0 / 15</span>
+            <span id="hud-basket-count">0 / 5</span>
           </div>
           <div class="progress-track">
             <div class="progress-fill basket-fill" id="hud-basket-fill" style="width:0%"></div>
@@ -254,20 +256,20 @@ export class HudManager {
           </div>
           <div class="how-to-grid">
             <div class="how-to-card">
-              <h4>1. Place Bucket, Crouch &amp; Gather</h4>
-              <p>Press <strong>G</strong> to set your bucket under a tree, then press <strong>C</strong>, <strong>Ctrl</strong>, or <strong>Shift</strong> to crouch and toss fallen cashews in (<strong>LMB</strong>). Pick it up anytime with <strong>E</strong> or <strong>G</strong>.</p>
+              <h4>1. Pick 5 by Hand (Day 1)</h4>
+              <p>Press <strong>C</strong>, <strong>Ctrl</strong>, or <strong>Shift</strong> to crouch and pick ripe cashews by hand (<strong>LMB</strong>, max 5). Dump handfuls at the Verandah Crate (<strong>E</strong>) and sell at the Gate Scale (<strong>E</strong>).</p>
             </div>
             <div class="how-to-card">
-              <h4>2. Skewer Bonda, Avoid Nut</h4>
-              <p>With the Bamboo Nail-Stick, stab the soft yellow/red <em>bonda</em>. Hitting the hard grey nut bounces back; rotten fruit clogs the tip (<strong>RMB</strong> or <strong>R</strong> cleans).</p>
+              <h4>2. Unlock Placeable Bucket</h4>
+              <p>Buy the <strong>Paint Bucket (₹110)</strong> at the Workbench (<strong>E</strong>/<strong>B</strong>) to carry 15 cashews. Press <strong>G</strong> to set it under a tree, crouch to toss cashews in, and pick it up with <strong>E</strong> or <strong>G</strong>.</p>
             </div>
             <div class="how-to-card">
-              <h4>3. Flick &amp; Store</h4>
-              <p>Place your bucket nearby (<strong>G</strong>) and press <strong>Right Click</strong>, <strong>R</strong>, or <strong>F</strong> to flick cashews in. Unlock <em>Spring-Flick Trigger</em> to auto-flick straight into your carried bucket!</p>
+              <h4>3. Unlock Bamboo Nail-Stick</h4>
+              <p>Buy the <strong>Bamboo Pole + Nail (₹220)</strong> to stand tall and skewer soft <em>bondas</em> (<strong>LMB</strong>). Avoid hard nuts and rotten fruit; flick stacks into your bucket with <strong>RMB</strong>, <strong>R</strong>, or <strong>F</strong>.</p>
             </div>
             <div class="how-to-card">
               <h4>4. Dry &amp; Weigh at Kanta</h4>
-              <p>Sun-drying cashews on the Angan Mat doubles their value (₹180/kg). Weigh &amp; sell anytime at the Gate Scale (<strong>E</strong>) to reach ₹1,500!</p>
+              <p>Sun-drying cashews on the Angan Mat (25s) boosts their value 2.25× (₹180/kg). Weigh &amp; sell anytime at the Gate Scale (<strong>E</strong>) to reach ₹1,500!</p>
             </div>
           </div>
           <div style="display:flex; justify-content:flex-end;">
@@ -354,6 +356,7 @@ export class HudManager {
     this.posturePillEl = document.getElementById('hud-posture-pill')!;
     this.sunsetBannerEl = document.getElementById('hud-sunset-banner')!;
 
+    this.toolHeaderEl = document.getElementById('hud-tool-header')!;
     this.toolBadgeEl = document.getElementById('hud-tool-badge')!;
     this.clogBadgeEl = document.getElementById('hud-clog-badge')!;
     this.skewerRowEl = document.getElementById('hud-skewer-row')!;
@@ -364,6 +367,7 @@ export class HudManager {
     this.basketFillEl = document.getElementById('hud-basket-fill')!;
     this.bucketMarkerEl = document.getElementById('hud-bucket-marker')!;
     this.keybindLegendEl = document.getElementById('hud-keybinds')!;
+    this.kbBucketEl = document.getElementById('hud-kb-bucket')!;
     this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
     this.pauseMuteBtnEl = document.getElementById('btn-pause-mute') as HTMLButtonElement;
 
@@ -579,22 +583,33 @@ export class HudManager {
 
     for (const def of UPGRADES) {
       const owned = gameState.hasUpgrade(def.id);
-      const reqMissing = def.requires && !gameState.hasUpgrade(def.requires);
+      const reqDef = def.requires ? UPGRADES.find((u) => u.id === def.requires) : undefined;
+      const reqMissing = Boolean(reqDef && !gameState.hasUpgrade(reqDef.id));
       const canBuy = gameState.canBuyUpgrade(def);
 
       const item = document.createElement('div');
-      item.className = `shop-item ${owned ? 'owned' : ''}`;
+      item.className = `shop-item ${owned ? 'owned' : reqMissing ? 'locked' : ''}`;
 
       const info = document.createElement('div');
-      const title = document.createElement('div');
+      const titleRow = document.createElement('div');
+      titleRow.className = 'shop-item-title-row';
+
+      const title = document.createElement('span');
       title.className = 'shop-item-title';
       title.textContent = def.name;
+      titleRow.appendChild(title);
+
+      if (reqMissing && reqDef) {
+        const reqBadge = document.createElement('span');
+        reqBadge.className = 'req-badge';
+        reqBadge.textContent = `Requires: ${reqDef.name}`;
+        titleRow.appendChild(reqBadge);
+      }
+
       const desc = document.createElement('div');
       desc.className = 'shop-item-desc';
-      desc.textContent = reqMissing
-        ? `${def.description} (Requires previous tier)`
-        : def.description;
-      info.append(title, desc);
+      desc.textContent = def.description;
+      info.append(titleRow, desc);
       item.appendChild(info);
 
       if (owned) {
@@ -784,6 +799,8 @@ export class HudManager {
       this.crosshairHintEl.classList.remove('visible');
     }
 
+    this.toolHeaderEl.style.display = gameState.hasBucket ? 'flex' : 'none';
+
     if (!gameState.hasBambooStick) {
       this.toolBadgeEl.textContent = 'Bare Hands';
       this.skewerRowEl.style.display = 'none';
@@ -804,24 +821,29 @@ export class HudManager {
 
     document.getElementById('hud-basket-label')!.textContent = gameState.bucketName;
 
-    if (gameState.bucketState === 'carried') {
-      this.basketStatusEl.textContent = 'In Hand';
-      this.basketStatusEl.className = 'basket-status';
+    if (!gameState.hasBucket) {
+      this.basketStatusEl.style.display = 'none';
     } else {
-      const dist = Math.hypot(
-        camera.position.x - gameState.placedBucketPos.x,
-        camera.position.z - gameState.placedBucketPos.z
-      );
-      const maxAllowed = !gameState.hasBambooStick
-        ? gameState.bucketTossRadius
-        : gameState.getEffectiveFlickRadius();
-      const outOfRange = dist > maxAllowed;
-      this.basketStatusEl.textContent = outOfRange
-        ? `Placed · ${dist.toFixed(1)}m (Out of Range)`
-        : `Placed · ${dist.toFixed(1)}m`;
-      this.basketStatusEl.className = outOfRange
-        ? 'basket-status out-of-range'
-        : 'basket-status placed';
+      this.basketStatusEl.style.display = 'inline-block';
+      if (gameState.bucketState === 'carried') {
+        this.basketStatusEl.textContent = 'In Hand';
+        this.basketStatusEl.className = 'basket-status';
+      } else {
+        const dist = Math.hypot(
+          camera.position.x - gameState.placedBucketPos.x,
+          camera.position.z - gameState.placedBucketPos.z
+        );
+        const maxAllowed = !gameState.hasBambooStick
+          ? gameState.bucketTossRadius
+          : gameState.getEffectiveFlickRadius();
+        const outOfRange = dist > maxAllowed;
+        this.basketStatusEl.textContent = outOfRange
+          ? `Placed · ${dist.toFixed(1)}m (Out of Range)`
+          : `Placed · ${dist.toFixed(1)}m`;
+        this.basketStatusEl.className = outOfRange
+          ? 'basket-status out-of-range'
+          : 'basket-status placed';
+      }
     }
 
     this.updateBucketWaypointMarker(gameState, camera);
@@ -833,6 +855,7 @@ export class HudManager {
     this.basketFillEl.style.width = `${pct.toFixed(1)}%`;
     this.basketFillEl.className = `progress-fill basket-fill ${isFull ? 'full' : ''}`;
 
+    this.kbBucketEl.style.display = gameState.hasBucket ? 'inline' : 'none';
     this.keybindLegendEl.classList.toggle('faded', gameState.day > 1);
     const muteText = gameState.isMuted ? 'Sound: Off' : 'Sound: On';
     this.muteBtnEl.textContent = muteText;
@@ -840,7 +863,7 @@ export class HudManager {
   }
 
   private updateBucketWaypointMarker(gameState: GameState, camera: THREE.Camera): void {
-    if (this.activeModal !== null || gameState.bucketState !== 'placed') {
+    if (this.activeModal !== null || !gameState.hasBucket || gameState.bucketState !== 'placed') {
       this.bucketMarkerEl.classList.remove('visible');
       return;
     }
@@ -908,16 +931,17 @@ export class HudManager {
     this.tutorialPanelEl.classList.toggle('hidden', !show);
     if (!show) return;
 
-    const sig = `${gameState.tutorialStep}_${gameState.tutorialPickedCount}`;
+    const sig = `${gameState.tutorialStep}_${gameState.tutorialPickedCount}_${gameState.crateWetCount}`;
     if (sig === this.lastTutorialSignature) return;
     this.lastTutorialSignature = sig;
 
     const steps = [
-      `Place your bucket under a tree [G], crouch [C], & toss 5 cashews in (${gameState.tutorialPickedCount}/5)`,
-      'Pick up your bucket [E]/[G] & dump cashews at the Verandah Crate [E]',
-      'Head to the Gate Scale (Kanta) & press [E] to sell your harvest',
-      'Open Workbench Shop [E]/[B] & buy the Bamboo Pole + Nail (₹80)',
-      'Place bucket [G], stand & skewer bondas [LMB], then flick into bucket [RMB]'
+      `Crouch [C]/[Shift] & pick 5 cashews by hand [LMB] (${Math.min(5, gameState.tutorialPickedCount)}/5)`,
+      `Dump handfuls at the Verandah Crate [E] until you store 15 cashews (${Math.min(15, gameState.crateWetCount)}/15)`,
+      'Sell your Day 1 harvest at the Gate Scale (Kanta) [E]',
+      'Buy the Paint Bucket (₹110) at the Workbench [E]/[B]',
+      'Place bucket under a tree [G], crouch to fill it, & buy the Bamboo Nail-Stick (₹220)',
+      'Stand tall! Skewer ripe bondas [LMB] & flick them into your bucket [RMB]'
     ];
 
     this.tutorialListEl.innerHTML = '';

@@ -233,15 +233,48 @@ export class CashewManager {
   }
 
   private spawnInitialOrchard(): void {
+    const verandahFront = new THREE.Vector3(0, 0, 14);
+    const closestTreeIds = new Set(
+      [...this.orchard.trees]
+        .sort(
+          (a, b) =>
+            a.position.distanceToSquared(verandahFront) -
+            b.position.distanceToSquared(verandahFront)
+        )
+        .slice(0, 4)
+        .map((t) => t.id)
+    );
+
     for (const tree of this.orchard.trees) {
-      const groundCount = 9 + Math.floor(Math.random() * 3);
-      for (let i = 0; i < groundCount; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const radius = 0.85 + Math.random() * 2.75;
-        const x = tree.position.x + Math.cos(angle) * radius;
-        const z = tree.position.z + Math.sin(angle) * radius;
-        const isRotten = Math.random() < 0.15;
-        this.spawnGroundCashew(x, z, isRotten, tree.id);
+      if (closestTreeIds.has(tree.id)) {
+        // Ensure the 4 trees closest to the verandah always spawn 28–32 ripe fallen cashews
+        // so Day 1 bare-handed trips stay brisk (~60–90s)
+        const ripeCount = 7 + Math.floor(Math.random() * 2); // 7..8 ripe per front tree
+        for (let i = 0; i < ripeCount; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const radius = 0.95 + Math.random() * 2.55;
+          const x = tree.position.x + Math.cos(angle) * radius;
+          const z = tree.position.z + Math.sin(angle) * radius;
+          this.spawnGroundCashew(x, z, false, tree.id);
+        }
+        const rottenCount = 1 + Math.floor(Math.random() * 2); // 1..2 rotten for visual contrast
+        for (let i = 0; i < rottenCount; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const radius = 1.0 + Math.random() * 2.5;
+          const x = tree.position.x + Math.cos(angle) * radius;
+          const z = tree.position.z + Math.sin(angle) * radius;
+          this.spawnGroundCashew(x, z, true, tree.id);
+        }
+      } else {
+        const groundCount = 9 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < groundCount; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const radius = 0.85 + Math.random() * 2.75;
+          const x = tree.position.x + Math.cos(angle) * radius;
+          const z = tree.position.z + Math.sin(angle) * radius;
+          const isRotten = Math.random() < 0.15;
+          this.spawnGroundCashew(x, z, isRotten, tree.id);
+        }
       }
 
       const hangCount = 10 + Math.floor(Math.random() * 4);
