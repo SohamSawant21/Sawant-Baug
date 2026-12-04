@@ -85,6 +85,20 @@ export class ToolViewModel {
   private lastSkewerSignature = '';
   private lastHandfulSignature = '';
 
+  private readonly scratchLookMat = new THREE.Matrix4();
+  private readonly scratchOrigin = new THREE.Vector3(0, 0, 0);
+  private readonly scratchUp = new THREE.Vector3(0, 1, 0);
+  private readonly scratchZAxis = new THREE.Vector3(0, 0, 1);
+  private readonly scratchQuatA = new THREE.Quaternion();
+  private readonly scratchQuatB = new THREE.Quaternion();
+  private readonly scratchQuatC = new THREE.Quaternion();
+  private readonly scratchQuatD = new THREE.Quaternion();
+  private readonly scratchQuatE = new THREE.Quaternion();
+  private readonly scratchVecA = new THREE.Vector3();
+  private readonly scratchVecB = new THREE.Vector3();
+  private readonly scratchEuler = new THREE.Euler();
+  private readonly leftPoseConfigs: Record<'handful' | BucketTier, LeftPoseConfig>;
+
   constructor(aspect: number) {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(60, aspect, 0.03, 10);
@@ -122,6 +136,12 @@ export class ToolViewModel {
     this.buildBareHands();
     this.buildBambooPole();
     this.buildLeftArmRig();
+    this.leftPoseConfigs = {
+      handful: this.createLeftArmPoseConfig('handful'),
+      paint: this.createLeftArmPoseConfig('paint'),
+      woven: this.createLeftArmPoseConfig('woven'),
+      jumbo: this.createLeftArmPoseConfig('jumbo')
+    };
   }
 
   /**
@@ -808,7 +828,7 @@ export class ToolViewModel {
     this.updateLeftArm(dt, moveSpeed, gameState);
   }
 
-  private getLeftArmPoseConfig(mode: 'handful' | BucketTier): LeftPoseConfig {
+  private createLeftArmPoseConfig(mode: 'handful' | BucketTier): LeftPoseConfig {
     if (mode === 'handful') {
       return {
         wristPos: new THREE.Vector3(-0.215, -0.14, -0.435),
@@ -893,27 +913,27 @@ export class ToolViewModel {
     pendulumZ: number,
     tier: BucketTier | null
   ): void {
-    const lookMat = new THREE.Matrix4().lookAt(
-      new THREE.Vector3(0, 0, 0),
-      pose.armDir,
-      new THREE.Vector3(0, 1, 0)
-    );
-    const baseArmQuat = new THREE.Quaternion().setFromRotationMatrix(lookMat);
+    this.scratchLookMat.lookAt(this.scratchOrigin, pose.armDir, this.scratchUp);
+    const baseArmQuat = this.scratchQuatA.setFromRotationMatrix(this.scratchLookMat);
     if (pose.armRoll) {
-      baseArmQuat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), pose.armRoll));
+      baseArmQuat.multiply(this.scratchQuatB.setFromAxisAngle(this.scratchZAxis, pose.armRoll));
     }
-    const motionQuat = new THREE.Quaternion().setFromEuler(motionRot);
+    const motionQuat = this.scratchQuatC.setFromEuler(motionRot);
 
     // Keep forearm anchored smoothly from lower-left while wrist+hand+bucket tilt rigidly during pour
-    const targetWrist = pose.wristPos.clone().add(motionOffset);
-    const armElbow = targetWrist.clone().addScaledVector(pose.armDir, -0.31);
+    const targetWrist = this.scratchVecB.copy(pose.wristPos).add(motionOffset);
+    const armElbow = targetWrist.addScaledVector(pose.armDir, -0.31);
 
     this.leftArmRoot.position.copy(armElbow);
     this.leftArmRoot.quaternion.copy(baseArmQuat);
     this.leftArmRoot.scale.setScalar(scalePulse);
 
-    const qWristBase = new THREE.Quaternion().setFromEuler(pose.wristRot);
-    const qMotionInArm = baseArmQuat.clone().invert().multiply(motionQuat).multiply(baseArmQuat);
+    const qWristBase = this.scratchQuatD.setFromEuler(pose.wristRot);
+    const qMotionInArm = this.scratchQuatE
+      .copy(baseArmQuat)
+      .invert()
+      .multiply(motionQuat)
+      .multiply(baseArmQuat);
     this.leftWristBridge.quaternion.copy(qMotionInArm).multiply(qWristBase);
     this.leftPalm.rotation.copy(pose.palmRot);
 
@@ -936,10 +956,10 @@ export class ToolViewModel {
     this.leftHandCashewGroup.visible = false;
     this.leftContainerMount.visible = true;
 
-    const qWrist = new THREE.Quaternion().setFromEuler(pose.wristRot);
-    const qPalm = new THREE.Quaternion().setFromEuler(pose.palmRot);
-    const qPalmBaseInRoot = baseArmQuat.clone().multiply(qWrist).multiply(qPalm);
-    const qContainerInRoot = new THREE.Quaternion().setFromEuler(pose.containerRotInRoot);
+    const qWrist = this.scratchQuatD.setFromEuler(pose.wristRot);
+    const qPalm = this.scratchQuatE.setFromEuler(pose.palmRot);
+    const qPalmBaseInRoot = this.scratchQuatB.copy(baseArmQuat).multiply(qWrist).multiply(qPalm);
+    const qContainerInRoot = this.scratchQuatC.setFromEuler(pose.containerRotInRoot);
 
     this.leftContainerMount.position.copy(pose.gripOffsetInPalm);
     this.leftContainerMount.quaternion.copy(qPalmBaseInRoot).invert().multiply(qContainerInRoot);
@@ -1005,11 +1025,11 @@ export class ToolViewModel {
         dumpRotZ = -t * 0.78;
       }
 
-      const pose = this.getLeftArmPoseConfig('handful');
+      const pose = this.leftPoseConfigs.handful;
       this.applyLeftArmPose(
         pose,
-        new THREE.Vector3(walkSwayX + dumpX, stowDropY + walkSwayY + catchY + dumpY, dumpZ),
-        new THREE.Euler(dumpRotX, 0, dumpRotZ),
+        this.scratchVecA.set(walkSwayX + dumpX, stowDropY + walkSwayY + catchY + dumpY, dumpZ),
+        this.scratchEuler.set(dumpRotX, 0, dumpRotZ),
         1,
         0,
         0,
@@ -1077,11 +1097,11 @@ export class ToolViewModel {
       pendulumX = Math.cos(this.walkBobPhase - 0.3) * swayAmp * 0.6;
     }
 
-    const pose = this.getLeftArmPoseConfig(tier);
+    const pose = this.leftPoseConfigs[tier];
     this.applyLeftArmPose(
       pose,
-      new THREE.Vector3(walkSwayX + pourX, stowDropY + walkSwayY + pourY + pulseY + catchY, pourZ),
-      new THREE.Euler(pourRotX, 0, pourRotZ),
+      this.scratchVecA.set(walkSwayX + pourX, stowDropY + walkSwayY + pourY + pulseY + catchY, pourZ),
+      this.scratchEuler.set(pourRotX, 0, pourRotZ),
       pulseScale,
       pendulumX,
       pendulumZ,

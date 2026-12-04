@@ -5,6 +5,7 @@ import {
   DEMO_GOAL_RUPEES,
   DRIED_PRICE_PER_KG,
   GameState,
+  GraphicsQuality,
   UPGRADES,
   UpgradeDef,
   WET_PRICE_PER_KG
@@ -37,6 +38,7 @@ export interface HudActions {
   onKeepPlayingEndless: () => void;
   onStartFreshRun: () => void;
   onToggleMute: () => void;
+  onCycleQuality: () => GraphicsQuality;
   onSkipTutorial: () => void;
   onDebugAddMoney: () => void;
   onDebugSkipSunset: () => void;
@@ -92,6 +94,7 @@ export class HudManager {
   private muteBtnEl!: HTMLButtonElement;
   private muteLabelEl!: HTMLElement;
   private pauseMuteBtnEl!: HTMLButtonElement;
+  private pauseQualityBtnEl!: HTMLButtonElement;
   private pauseSkipTutBtnEl!: HTMLButtonElement;
 
   private readonly markerWorldTarget = new THREE.Vector3();
@@ -123,6 +126,52 @@ export class HudManager {
   private howtoReturnTo: 'title' | 'pause' = 'title';
   private lastTutorialSignature = '';
   public activeModal: ActiveModalType = 'title';
+
+  private viewportW = window.innerWidth;
+  private viewportH = window.innerHeight;
+
+  // Cached HUD state for dirty-checked DOM updates
+  private lastIsPausedClass: boolean | null = null;
+  private lastDayText = '';
+  private lastNightfall: boolean | null = null;
+  private lastBalanceNum = -1;
+  private lastBalanceStr = '₹0';
+  private lastDayPct = '';
+  private lastGoalPct = '';
+  private lastGoalLabel = '';
+  private lastGoalVal = '';
+  private lastGoalClass = '';
+  private lastVerandahText = '';
+  private lastSunsetVisible: boolean | null = null;
+  private lastCrouchActive: boolean | null = null;
+  private lastCrosshairDotClass = '';
+  private lastCrosshairHint = '';
+  private lastCrosshairHintVis: boolean | null = null;
+  private lastToolHeaderDisp = '';
+  private lastToolBadge = '';
+  private lastSkewerDisp = '';
+  private lastSkewerCount = '';
+  private lastSkewerSig = '';
+  private lastClogDisp = '';
+  private lastBasketLabel = '';
+  private lastBasketStatusDisp = '';
+  private lastBasketStatusText = '';
+  private lastBasketStatusClass = '';
+  private lastBasketCountText = '';
+  private lastBasketCountClass = '';
+  private lastBasketFillPct = '';
+  private lastBasketFillClass = '';
+  private lastKbBucketDisp = '';
+  private lastKbHookDisp = '';
+  private lastPauseSkipDisp = '';
+  private lastFaded: boolean | null = null;
+  private lastIsMuted: boolean | null = null;
+  private lastQualityLabel = '';
+  private lastMarkerVisible: boolean | null = null;
+  private lastMarkerLeft = '';
+  private lastMarkerTop = '';
+  private lastMarkerText = '';
+  private lastMarkerPulse: boolean | null = null;
 
   constructor(actions: HudActions) {
     this.actions = actions;
@@ -262,6 +311,7 @@ export class HudManager {
             <button class="secondary-btn" id="btn-pause-howto">How to Play</button>
             <button class="secondary-btn" id="btn-pause-skip-tutorial" style="display:none">Skip Tutorial</button>
             <button class="secondary-btn" id="btn-pause-mute">Sound: On</button>
+            <button class="secondary-btn" id="btn-pause-quality">Graphics: Balanced</button>
             <button class="secondary-btn" id="btn-pause-fullscreen">Toggle Fullscreen</button>
             <button class="secondary-btn" id="btn-pause-title">Return to Title</button>
           </div>
@@ -397,6 +447,7 @@ export class HudManager {
     this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
     this.muteLabelEl = document.getElementById('hud-mute-label')!;
     this.pauseMuteBtnEl = document.getElementById('btn-pause-mute') as HTMLButtonElement;
+    this.pauseQualityBtnEl = document.getElementById('btn-pause-quality') as HTMLButtonElement;
     this.pauseSkipTutBtnEl = document.getElementById('btn-pause-skip-tutorial') as HTMLButtonElement;
 
     this.debugPanelEl = document.getElementById('hud-debug-panel')!;
@@ -439,6 +490,10 @@ export class HudManager {
     });
     this.pauseMuteBtnEl.addEventListener('click', () => {
       this.actions.onToggleMute();
+    });
+    this.pauseQualityBtnEl.addEventListener('click', () => {
+      const next = this.actions.onCycleQuality();
+      this.syncQualityLabel(next);
     });
     document.getElementById('btn-pause-fullscreen')!.addEventListener('click', () => {
       const appEl = document.getElementById('app')!;
@@ -848,6 +903,24 @@ export class HudManager {
     this.completeModalEl.classList.remove('visible');
   }
 
+  public handleResize(w: number, h: number): void {
+    this.viewportW = w;
+    this.viewportH = h;
+  }
+
+  public syncQualityLabel(quality: GraphicsQuality): void {
+    const label =
+      quality === 'high'
+        ? 'Graphics: High'
+        : quality === 'balanced'
+          ? 'Graphics: Balanced'
+          : 'Graphics: Low';
+    if (this.lastQualityLabel !== label) {
+      this.lastQualityLabel = label;
+      this.pauseQualityBtnEl.textContent = label;
+    }
+  }
+
   public update(
     dt: number,
     gameState: GameState,
@@ -855,7 +928,11 @@ export class HudManager {
     camera: THREE.Camera,
     isPlaying = true
   ): void {
-    this.root.classList.toggle('is-paused', !isPlaying && !this.isTitleMode());
+    const isPausedClass = !isPlaying && !this.isTitleMode();
+    if (this.lastIsPausedClass !== isPausedClass) {
+      this.lastIsPausedClass = isPausedClass;
+      this.root.classList.toggle('is-paused', isPausedClass);
+    }
 
     if (isPlaying) {
       if (this.toastTimer > 0) {
@@ -886,26 +963,63 @@ export class HudManager {
       }
     }
 
-    this.dayLabelEl.textContent = `Day ${gameState.day} · ${gameState.timeOfDayLabel}`;
-    this.dayLabelEl.parentElement?.classList.toggle('nightfall', gameState.isNightfall);
-    this.balanceEl.textContent = `₹${gameState.balance.toLocaleString()}`;
-    this.dayProgressEl.style.width = `${(gameState.dayProgress * 100).toFixed(1)}%`;
+    const dayText = `Day ${gameState.day} · ${gameState.timeOfDayLabel}`;
+    if (dayText !== this.lastDayText) {
+      this.lastDayText = dayText;
+      this.dayLabelEl.textContent = dayText;
+    }
+    if (this.lastNightfall !== gameState.isNightfall) {
+      this.lastNightfall = gameState.isNightfall;
+      this.dayLabelEl.parentElement?.classList.toggle('nightfall', gameState.isNightfall);
+    }
 
-    const goalPct = Math.min(100, (gameState.balance / DEMO_GOAL_RUPEES) * 100);
-    this.goalFillEl.style.width = `${goalPct.toFixed(1)}%`;
+    if (gameState.balance !== this.lastBalanceNum) {
+      this.lastBalanceNum = gameState.balance;
+      this.lastBalanceStr = `₹${gameState.balance.toLocaleString()}`;
+      this.balanceEl.textContent = this.lastBalanceStr;
+    }
+
+    const dayPct = `${(gameState.dayProgress * 100).toFixed(1)}%`;
+    if (dayPct !== this.lastDayPct) {
+      this.lastDayPct = dayPct;
+      this.dayProgressEl.style.width = dayPct;
+    }
+
+    let goalPct: string;
+    let goalLabel: string;
+    let goalVal: string;
+    let goalClass: string;
     if (gameState.upperTerraceUnlocked) {
-      this.goalLabelEl.textContent = 'Upper Terrace';
-      this.goalValEl.textContent = 'Restored ✓';
-      this.goalRowEl.className = 'goal-row ready';
-      this.goalFillEl.style.width = '100%';
+      goalLabel = 'Upper Terrace';
+      goalVal = 'Restored ✓';
+      goalClass = 'goal-row ready';
+      goalPct = '100%';
     } else if (gameState.balance >= DEMO_GOAL_RUPEES) {
-      this.goalLabelEl.textContent = 'North Terrace Gate';
-      this.goalValEl.textContent = 'Ready! [E]';
-      this.goalRowEl.className = 'goal-row ready';
+      goalLabel = 'North Terrace Gate';
+      goalVal = 'Ready! [E]';
+      goalClass = 'goal-row ready';
+      goalPct = '100.0%';
     } else {
-      this.goalLabelEl.textContent = 'Upper Terrace Goal';
-      this.goalValEl.textContent = `₹${gameState.balance.toLocaleString()} / ₹${DEMO_GOAL_RUPEES.toLocaleString()}`;
-      this.goalRowEl.className = 'goal-row';
+      goalLabel = 'Upper Terrace Goal';
+      goalVal = `${this.lastBalanceStr} / ₹${DEMO_GOAL_RUPEES.toLocaleString()}`;
+      goalClass = 'goal-row';
+      goalPct = `${Math.min(100, (gameState.balance / DEMO_GOAL_RUPEES) * 100).toFixed(1)}%`;
+    }
+    if (goalPct !== this.lastGoalPct) {
+      this.lastGoalPct = goalPct;
+      this.goalFillEl.style.width = goalPct;
+    }
+    if (goalLabel !== this.lastGoalLabel) {
+      this.lastGoalLabel = goalLabel;
+      this.goalLabelEl.textContent = goalLabel;
+    }
+    if (goalVal !== this.lastGoalVal) {
+      this.lastGoalVal = goalVal;
+      this.goalValEl.textContent = goalVal;
+    }
+    if (goalClass !== this.lastGoalClass) {
+      this.lastGoalClass = goalClass;
+      this.goalRowEl.className = goalClass;
     }
 
     let verandahText = `Crate: ${gameState.crateWetCount} wet`;
@@ -918,55 +1032,101 @@ export class HudManager {
         verandahText += ` · Mat: ${gameState.matDriedCount} dried`;
       }
     }
-    this.verandahSummaryEl.textContent = verandahText;
+    if (verandahText !== this.lastVerandahText) {
+      this.lastVerandahText = verandahText;
+      this.verandahSummaryEl.textContent = verandahText;
+    }
 
     this.renderTutorial(gameState);
 
-    this.sunsetBannerEl.classList.toggle(
-      'visible',
-      gameState.dayProgress >= 1 && this.activeModal === null
-    );
-
-    this.vignetteEl.classList.toggle('active', gameState.isCrouching && this.activeModal !== 'title');
-    this.posturePillEl.classList.toggle('visible', gameState.isCrouching && this.activeModal !== 'title');
-
-    this.crosshairDotEl.className = `crosshair-dot ${context.kind === 'default' ? '' : context.kind}`;
-    if (context.hint) {
-      this.crosshairHintEl.textContent = context.hint;
-      this.crosshairHintEl.classList.add('visible');
-    } else {
-      this.crosshairHintEl.classList.remove('visible');
+    const sunsetVis = gameState.dayProgress >= 1 && this.activeModal === null;
+    if (this.lastSunsetVisible !== sunsetVis) {
+      this.lastSunsetVisible = sunsetVis;
+      this.sunsetBannerEl.classList.toggle('visible', sunsetVis);
     }
 
-    this.toolHeaderEl.style.display = gameState.hasBucket ? 'flex' : 'none';
+    const crouchActive = gameState.isCrouching && this.activeModal !== 'title';
+    if (this.lastCrouchActive !== crouchActive) {
+      this.lastCrouchActive = crouchActive;
+      this.vignetteEl.classList.toggle('active', crouchActive);
+      this.posturePillEl.classList.toggle('visible', crouchActive);
+    }
 
+    const dotClass = `crosshair-dot ${context.kind === 'default' ? '' : context.kind}`;
+    if (dotClass !== this.lastCrosshairDotClass) {
+      this.lastCrosshairDotClass = dotClass;
+      this.crosshairDotEl.className = dotClass;
+    }
+    const hintVis = Boolean(context.hint);
+    if (context.hint && context.hint !== this.lastCrosshairHint) {
+      this.lastCrosshairHint = context.hint;
+      this.crosshairHintEl.textContent = context.hint;
+    }
+    if (this.lastCrosshairHintVis !== hintVis) {
+      this.lastCrosshairHintVis = hintVis;
+      this.crosshairHintEl.classList.toggle('visible', hintVis);
+    }
+
+    const toolHeaderDisp = gameState.hasBucket ? 'flex' : 'none';
+    if (toolHeaderDisp !== this.lastToolHeaderDisp) {
+      this.lastToolHeaderDisp = toolHeaderDisp;
+      this.toolHeaderEl.style.display = toolHeaderDisp;
+    }
+
+    let toolBadge = '';
+    let skewerDisp = 'none';
     if (!gameState.hasBambooStick) {
-      this.toolBadgeEl.textContent = 'Bare Hands';
-      this.skewerRowEl.style.display = 'none';
+      toolBadge = 'Bare Hands';
     } else if (gameState.toolMode === 'hook') {
-      this.toolBadgeEl.textContent = 'Branch-Shaker Hook [Q]';
-      this.skewerRowEl.style.display = 'none';
+      toolBadge = 'Branch-Shaker Hook [Q]';
     } else {
-      this.toolBadgeEl.textContent = gameState.hasUpgrade('multi_prong')
+      toolBadge = gameState.hasUpgrade('multi_prong')
         ? 'Multi-Prong Fork'
         : 'Bamboo Nail-Stick';
-      this.skewerRowEl.style.display = 'flex';
-      this.skewerCountEl.textContent = `${gameState.skewered.length} / ${gameState.nailCapacity} on nail`;
+      skewerDisp = 'flex';
+      const skewerCountText = `${gameState.skewered.length} / ${gameState.nailCapacity} on nail`;
+      if (skewerCountText !== this.lastSkewerCount) {
+        this.lastSkewerCount = skewerCountText;
+        this.skewerCountEl.textContent = skewerCountText;
+      }
       this.renderSkewerDots(gameState);
     }
+    if (toolBadge !== this.lastToolBadge) {
+      this.lastToolBadge = toolBadge;
+      this.toolBadgeEl.textContent = toolBadge;
+    }
+    if (skewerDisp !== this.lastSkewerDisp) {
+      this.lastSkewerDisp = skewerDisp;
+      this.skewerRowEl.style.display = skewerDisp;
+    }
 
-    this.clogBadgeEl.style.display =
-      gameState.hasBambooStick && gameState.isNailClogged ? 'inline' : 'none';
+    const clogDisp = gameState.hasBambooStick && gameState.isNailClogged ? 'inline' : 'none';
+    if (clogDisp !== this.lastClogDisp) {
+      this.lastClogDisp = clogDisp;
+      this.clogBadgeEl.style.display = clogDisp;
+    }
 
-    this.basketLabelEl.textContent = gameState.bucketName;
+    const bLabel = gameState.bucketName;
+    if (bLabel !== this.lastBasketLabel) {
+      this.lastBasketLabel = bLabel;
+      this.basketLabelEl.textContent = bLabel;
+    }
 
     if (!gameState.hasBucket) {
-      this.basketStatusEl.style.display = 'none';
+      if (this.lastBasketStatusDisp !== 'none') {
+        this.lastBasketStatusDisp = 'none';
+        this.basketStatusEl.style.display = 'none';
+      }
     } else {
-      this.basketStatusEl.style.display = 'inline-block';
+      if (this.lastBasketStatusDisp !== 'inline-block') {
+        this.lastBasketStatusDisp = 'inline-block';
+        this.basketStatusEl.style.display = 'inline-block';
+      }
+      let statusText: string;
+      let statusClass: string;
       if (gameState.bucketState === 'carried') {
-        this.basketStatusEl.textContent = 'In Hand';
-        this.basketStatusEl.className = 'basket-status';
+        statusText = 'In Hand';
+        statusClass = 'basket-status';
       } else {
         const dist = Math.hypot(
           camera.position.x - gameState.placedBucketPos.x,
@@ -976,37 +1136,87 @@ export class HudManager {
           ? gameState.bucketTossRadius
           : gameState.getEffectiveFlickRadius();
         const outOfRange = dist > maxAllowed;
-        this.basketStatusEl.textContent = outOfRange
+        statusText = outOfRange
           ? `Placed · ${dist.toFixed(1)}m (Out of Range)`
           : `Placed · ${dist.toFixed(1)}m`;
-        this.basketStatusEl.className = outOfRange
-          ? 'basket-status out-of-range'
-          : 'basket-status placed';
+        statusClass = outOfRange ? 'basket-status out-of-range' : 'basket-status placed';
+      }
+      if (statusText !== this.lastBasketStatusText) {
+        this.lastBasketStatusText = statusText;
+        this.basketStatusEl.textContent = statusText;
+      }
+      if (statusClass !== this.lastBasketStatusClass) {
+        this.lastBasketStatusClass = statusClass;
+        this.basketStatusEl.className = statusClass;
       }
     }
 
     this.updateBucketWaypointMarker(gameState, camera);
 
     const isFull = gameState.bucketCount >= gameState.carryCapacity;
-    this.basketCountEl.textContent = `${gameState.bucketCount} / ${gameState.carryCapacity}${isFull ? ' FULL' : ''}`;
-    this.basketCountEl.className = isFull ? 'basket-full' : '';
-    const pct = Math.min(100, (gameState.bucketCount / gameState.carryCapacity) * 100);
-    this.basketFillEl.style.width = `${pct.toFixed(1)}%`;
-    this.basketFillEl.className = `basket-fill ${isFull ? 'full' : ''}`;
+    const countText = `${gameState.bucketCount} / ${gameState.carryCapacity}${isFull ? ' FULL' : ''}`;
+    const countClass = isFull ? 'basket-full' : '';
+    const fillPct = `${Math.min(100, (gameState.bucketCount / gameState.carryCapacity) * 100).toFixed(1)}%`;
+    const fillClass = `basket-fill ${isFull ? 'full' : ''}`;
 
-    this.kbBucketEl.style.display = gameState.hasBucket ? 'inline' : 'none';
-    this.kbHookEl.style.display =
-      gameState.hasBambooStick && gameState.hasBranchHook ? 'inline' : 'none';
-    this.pauseSkipTutBtnEl.style.display = gameState.tutorialCompleted ? 'none' : 'block';
-    this.keybindLegendEl.classList.toggle('faded', gameState.day > 1);
-    this.muteLabelEl.textContent = gameState.isMuted ? 'Muted' : 'Sound';
-    this.muteBtnEl.classList.toggle('is-muted', gameState.isMuted);
-    this.pauseMuteBtnEl.textContent = gameState.isMuted ? 'Sound: Off' : 'Sound: On';
+    if (countText !== this.lastBasketCountText) {
+      this.lastBasketCountText = countText;
+      this.basketCountEl.textContent = countText;
+    }
+    if (countClass !== this.lastBasketCountClass) {
+      this.lastBasketCountClass = countClass;
+      this.basketCountEl.className = countClass;
+    }
+    if (fillPct !== this.lastBasketFillPct) {
+      this.lastBasketFillPct = fillPct;
+      this.basketFillEl.style.width = fillPct;
+    }
+    if (fillClass !== this.lastBasketFillClass) {
+      this.lastBasketFillClass = fillClass;
+      this.basketFillEl.className = fillClass;
+    }
+
+    const kbBucketDisp = gameState.hasBucket ? 'inline' : 'none';
+    if (kbBucketDisp !== this.lastKbBucketDisp) {
+      this.lastKbBucketDisp = kbBucketDisp;
+      this.kbBucketEl.style.display = kbBucketDisp;
+    }
+    const kbHookDisp = gameState.hasBambooStick && gameState.hasBranchHook ? 'inline' : 'none';
+    if (kbHookDisp !== this.lastKbHookDisp) {
+      this.lastKbHookDisp = kbHookDisp;
+      this.kbHookEl.style.display = kbHookDisp;
+    }
+    const pauseSkipDisp = gameState.tutorialCompleted ? 'none' : 'block';
+    if (pauseSkipDisp !== this.lastPauseSkipDisp) {
+      this.lastPauseSkipDisp = pauseSkipDisp;
+      this.pauseSkipTutBtnEl.style.display = pauseSkipDisp;
+    }
+    const faded = gameState.day > 1;
+    if (this.lastFaded !== faded) {
+      this.lastFaded = faded;
+      this.keybindLegendEl.classList.toggle('faded', faded);
+    }
+
+    if (this.lastIsMuted !== gameState.isMuted) {
+      this.lastIsMuted = gameState.isMuted;
+      this.muteLabelEl.textContent = gameState.isMuted ? 'Muted' : 'Sound';
+      this.muteBtnEl.classList.toggle('is-muted', gameState.isMuted);
+      this.pauseMuteBtnEl.textContent = gameState.isMuted ? 'Sound: Off' : 'Sound: On';
+    }
+
+    this.syncQualityLabel(gameState.graphicsQuality);
   }
 
   private updateBucketWaypointMarker(gameState: GameState, camera: THREE.Camera): void {
+    const setMarkerVisible = (vis: boolean) => {
+      if (this.lastMarkerVisible !== vis) {
+        this.lastMarkerVisible = vis;
+        this.bucketMarkerEl.classList.toggle('visible', vis);
+      }
+    };
+
     if (this.activeModal !== null || !gameState.hasBucket || gameState.bucketState !== 'placed') {
-      this.bucketMarkerEl.classList.remove('visible');
+      setMarkerVisible(false);
       return;
     }
 
@@ -1015,12 +1225,12 @@ export class HudManager {
       camera.position.z - gameState.placedBucketPos.z
     );
     if (dist <= 6.0) {
-      this.bucketMarkerEl.classList.remove('visible');
+      setMarkerVisible(false);
       return;
     }
 
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.viewportW;
+    const h = this.viewportH;
     const padX = 74;
     const padY = 56;
 
@@ -1060,13 +1270,31 @@ export class HudManager {
       }
     }
 
-    this.bucketMarkerEl.style.left = `${sx.toFixed(1)}px`;
-    this.bucketMarkerEl.style.top = `${sy.toFixed(1)}px`;
-    this.bucketMarkerEl.textContent = arrow.startsWith('‹') || arrow.startsWith('▴')
-      ? `${arrow}Bucket · ${Math.round(dist)}m`
-      : `Bucket · ${Math.round(dist)}m${arrow}`;
-    this.bucketMarkerEl.classList.add('visible');
-    this.bucketMarkerEl.classList.toggle('pulse', this.markerPulseTimer > 0);
+    const leftStr = `${sx.toFixed(1)}px`;
+    const topStr = `${sy.toFixed(1)}px`;
+    const textStr =
+      arrow.startsWith('‹') || arrow.startsWith('▴')
+        ? `${arrow}Bucket · ${Math.round(dist)}m`
+        : `Bucket · ${Math.round(dist)}m${arrow}`;
+    const pulse = this.markerPulseTimer > 0;
+
+    if (leftStr !== this.lastMarkerLeft) {
+      this.lastMarkerLeft = leftStr;
+      this.bucketMarkerEl.style.left = leftStr;
+    }
+    if (topStr !== this.lastMarkerTop) {
+      this.lastMarkerTop = topStr;
+      this.bucketMarkerEl.style.top = topStr;
+    }
+    if (textStr !== this.lastMarkerText) {
+      this.lastMarkerText = textStr;
+      this.bucketMarkerEl.textContent = textStr;
+    }
+    setMarkerVisible(true);
+    if (this.lastMarkerPulse !== pulse) {
+      this.lastMarkerPulse = pulse;
+      this.bucketMarkerEl.classList.toggle('pulse', pulse);
+    }
   }
 
   private renderTutorial(gameState: GameState): void {
@@ -1112,6 +1340,10 @@ export class HudManager {
 
   private renderSkewerDots(gameState: GameState): void {
     const cap = gameState.nailCapacity;
+    const sig = `${cap}_${gameState.skewered.map((s) => s.colorType[0]).join('')}`;
+    if (sig === this.lastSkewerSig) return;
+    this.lastSkewerSig = sig;
+
     if (this.skewerDotsEl.children.length !== cap) {
       this.skewerDotsEl.innerHTML = '';
       for (let i = 0; i < cap; i++) {

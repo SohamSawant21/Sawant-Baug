@@ -122,6 +122,9 @@ export class BucketVisualRig {
   private handleFoldAlpha = 0;
   private lastPileSignature = '';
   private readonly jumboLeftGripAnchor = new THREE.Vector3(-0.422, 0.433, 0);
+  private readonly paintGripAnchor: { position: THREE.Vector3; radius: number };
+  private readonly wovenGripAnchor: { position: THREE.Vector3; radius: number };
+  private readonly jumboGripAnchor: { position: THREE.Vector3; radius: number };
 
   constructor(castShadows: boolean) {
     this.buildPaintBucket(castShadows);
@@ -150,6 +153,25 @@ export class BucketVisualRig {
     this.pileMesh.receiveShadow = castShadows;
     this.pileMesh.frustumCulled = false;
     this.root.add(this.pileMesh);
+
+    this.paintGripAnchor = {
+      position: new THREE.Vector3(0, TIER_SPECS.paint.height - 0.036 + 0.2, 0),
+      radius: 0.01
+    };
+    const wovenSpec = TIER_SPECS.woven;
+    const wovenAngle = 0.22;
+    this.wovenGripAnchor = {
+      position: new THREE.Vector3(
+        -wovenSpec.rTop * Math.cos(wovenAngle),
+        wovenSpec.height - 0.008,
+        wovenSpec.rTop * Math.sin(wovenAngle)
+      ),
+      radius: 0.021
+    };
+    this.jumboGripAnchor = {
+      position: this.jumboLeftGripAnchor.clone(),
+      radius: 0.014
+    };
 
     this.setTier('paint');
   }
@@ -349,31 +371,9 @@ export class BucketVisualRig {
    * for attaching the player's left hand cleanly to each container tier.
    */
   public getCarryGripAnchor(tier: BucketTier): { position: THREE.Vector3; radius: number } {
-    const spec = TIER_SPECS[tier];
-    if (tier === 'paint') {
-      // Center of dark grip sleeve at top of raised wire bail handle
-      return {
-        position: new THREE.Vector3(0, spec.height - 0.036 + 0.2, 0),
-        radius: 0.01
-      };
-    }
-    if (tier === 'woven') {
-      // Left-front outer braided rim torus (center of tube)
-      const angle = 0.22;
-      return {
-        position: new THREE.Vector3(
-          -spec.rTop * Math.cos(angle),
-          spec.height - 0.008,
-          spec.rTop * Math.sin(angle)
-        ),
-        radius: 0.021
-      };
-    }
-    // Jumbo Cane Topli: center of left side-grip cane handle
-    return {
-      position: this.jumboLeftGripAnchor.clone(),
-      radius: 0.014
-    };
+    if (tier === 'paint') return this.paintGripAnchor;
+    if (tier === 'woven') return this.wovenGripAnchor;
+    return this.jumboGripAnchor;
   }
 
   public setHandleFold(alpha: number): void {

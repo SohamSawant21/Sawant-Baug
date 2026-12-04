@@ -6,16 +6,21 @@ import { CashewManager } from './entities/CashewManager';
 import { DAY_DURATION_SECONDS, DEMO_GOAL_RUPEES, GameState, UpgradeDef } from './game/GameState';
 import { FirstPersonController } from './player/FirstPersonController';
 import { ToolViewModel } from './player/ToolViewModel';
-import { HudManager } from './ui/HudManager';
+import { HudManager, ActiveModalType } from './ui/HudManager';
 import { InteractableType, OrchardScene } from './world/OrchardScene';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: true,
+  powerPreference: 'high-performance'
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.35));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15;
 renderer.autoClear = false;
@@ -24,6 +29,12 @@ const gameState = new GameState();
 const sound = new SoundEngine();
 sound.setMuted(gameState.isMuted);
 const orchard = new OrchardScene();
+orchard.setShadowUpdater(() => {
+  if (renderer.shadowMap.enabled) {
+    renderer.shadowMap.needsUpdate = true;
+  }
+});
+orchard.applyQuality(gameState.graphicsQuality, renderer);
 const cashews = new CashewManager(orchard);
 const buckets = new BucketManager(orchard);
 const viewModel = new ToolViewModel(window.innerWidth / window.innerHeight);
@@ -31,6 +42,9 @@ const viewModel = new ToolViewModel(window.innerWidth / window.innerHeight);
 let hud: HudManager;
 let controller: FirstPersonController;
 let titleOrbitAngle = 0.25;
+let needsStaticFrameRender = true;
+let lastRenderedModal: ActiveModalType | undefined = undefined;
+const titleLookTarget = new THREE.Vector3(-1.0, 2.0, 14.0);
 
 const canDumpAtStation = (stationPos: THREE.Vector3): boolean => {
   if (!gameState.hasBucket || gameState.bucketState === 'carried') return true;
@@ -228,6 +242,8 @@ hud = new HudManager({
       controller.resetRuntimeState();
     }
     controller.setPose(0, 11.2, 0, -0.12);
+    orchard.requestShadowUpdate();
+    needsStaticFrameRender = true;
     return controller.requestLock();
   },
   onResumeGame: () => controller.requestLock(),
@@ -239,6 +255,8 @@ hud = new HudManager({
     const prevStep = gameState.tutorialStep;
     const ok = gameState.buyUpgrade(def);
     if (ok) {
+      needsStaticFrameRender = true;
+      orchard.requestShadowUpdate();
       sound.playBuyUpgrade();
       hud.showToast(`Unlocked ${def.name}!`, 'good');
       if (!gameState.tutorialCompleted && gameState.tutorialStep > prevStep) {
@@ -260,6 +278,8 @@ hud = new HudManager({
     }
     gameState.startNextMorning();
     cashews.respawnAll(gameState);
+    orchard.requestShadowUpdate();
+    needsStaticFrameRender = true;
     if (summary.totalEarnings > 0) {
       hud.showToast(
         `Sold harvest for ₹${summary.totalEarnings.toLocaleString()}! Day ${gameState.day} Morning awaits.`,
@@ -271,6 +291,7 @@ hud = new HudManager({
   },
   onKeepPlayingEndless: () => {
     gameState.enableEndlessMode();
+    needsStaticFrameRender = true;
     hud.showToast('Endless Orchard Mode active!', 'good');
   },
   onStartFreshRun: () => {
@@ -278,15 +299,25 @@ hud = new HudManager({
     cashews.respawnAll(gameState);
     controller.resetRuntimeState();
     controller.setPose(0, 11.2, 0, -0.12);
+    orchard.requestShadowUpdate();
+    needsStaticFrameRender = true;
     hud.showToast('Started fresh Day 1 harvest!', 'good');
   },
   onToggleMute: () => {
     gameState.isMuted = !gameState.isMuted;
     sound.setMuted(gameState.isMuted);
     gameState.save();
+    needsStaticFrameRender = true;
+  },
+  onCycleQuality: () => {
+    const next = gameState.cycleGraphicsQuality();
+    orchard.applyQuality(next, renderer);
+    needsStaticFrameRender = true;
+    return next;
   },
   onSkipTutorial: () => {
     gameState.skipTutorial();
+    needsStaticFrameRender = true;
     hud.showToast('Tutorial skipped — happy harvesting!');
   },
   onDebugAddMoney: () => {
@@ -295,6 +326,7 @@ hud = new HudManager({
     if (hud.activeModal === 'shop') {
       hud.renderShop(gameState);
     }
+    needsStaticFrameRender = true;
     hud.spawnFloatingPopup('+₹500', 'gold');
     hud.showToast('Dev: +₹500 granted', 'good');
   },
@@ -302,6 +334,8 @@ hud = new HudManager({
     gameState.dayTime = DAY_DURATION_SECONDS;
     gameState.isNightfall = true;
     gameState.sunsetPromptShown = true;
+    orchard.requestShadowUpdate();
+    needsStaticFrameRender = true;
     hud.showToast(
       'Night has fallen — too dark to harvest. Dump & weigh your yield at the gate.',
       'warn'
@@ -309,6 +343,8 @@ hud = new HudManager({
   },
   onDebugRespawnOrchard: () => {
     cashews.respawnAll(gameState);
+    orchard.requestShadowUpdate();
+    needsStaticFrameRender = true;
     hud.showToast('Dev: Orchard cashews respawned', 'good');
   },
   onDebugResetSave: () => {
@@ -318,6 +354,8 @@ hud = new HudManager({
     cashews.respawnAll(gameState);
     controller.resetRuntimeState();
     controller.setPose(0, 11.2, 0, -0.12);
+    orchard.requestShadowUpdate();
+    needsStaticFrameRender = true;
     if (!controller.isLocked) {
       hud.openPauseMenu();
     }
@@ -396,7 +434,9 @@ window.addEventListener('resize', () => {
   controller.camera.aspect = w / h;
   controller.camera.updateProjectionMatrix();
   viewModel.setAspect(w / h);
+  hud.handleResize(w, h);
   renderer.setSize(w, h);
+  needsStaticFrameRender = true;
 });
 
 // Initialize Title Screen and finish loading splash cleanly after first scene frame
@@ -440,34 +480,52 @@ function animate(now: number): void {
 
   let moveSpeed = 0;
   if (isTitle) {
+    lastRenderedModal = 'title';
+    needsStaticFrameRender = true;
     // Gentle scenic camera orbit showcasing Sawant Baug house, orchard, hills & sea
     titleOrbitAngle += rawDt * 0.085;
     const camX = Math.sin(titleOrbitAngle) * 14.5;
     const camZ = 4.5 + Math.cos(titleOrbitAngle) * 7.5;
     const camY = 4.4 + Math.sin(titleOrbitAngle * 1.4) * 0.5;
     controller.camera.position.set(camX, camY, camZ);
-    controller.camera.lookAt(new THREE.Vector3(-1.0, 2.0, 14.0));
+    controller.camera.lookAt(titleLookTarget);
     orchard.update(rawDt, gameState);
+
+    hud.update(rawDt, gameState, controller.currentContext, controller.camera, false);
+
+    renderer.clear();
+    renderer.render(orchard.scene, controller.camera);
   } else if (isPlaying) {
+    lastRenderedModal = null;
+    needsStaticFrameRender = true;
     moveSpeed = controller.update(rawDt);
     orchard.update(rawDt, gameState);
     cashews.update(rawDt);
     buckets.update(rawDt, gameState);
     viewModel.update(rawDt, moveSpeed, gameState);
-  } else {
-    orchard.update(0, gameState);
-    viewModel.update(0, 0, gameState);
-  }
 
-  hud.update(rawDt, gameState, controller.currentContext, controller.camera, isPlaying);
+    hud.update(rawDt, gameState, controller.currentContext, controller.camera, true);
 
-  renderer.clear();
-  renderer.render(orchard.scene, controller.camera);
-
-  // Render first-person tool viewmodel only during active gameplay/pause
-  if (!isTitle) {
+    renderer.clear();
+    renderer.render(orchard.scene, controller.camera);
     renderer.clearDepth();
     renderer.render(viewModel.scene, viewModel.camera);
+  } else {
+    if (hud.activeModal !== lastRenderedModal) {
+      lastRenderedModal = hud.activeModal;
+      needsStaticFrameRender = true;
+    }
+    if (needsStaticFrameRender) {
+      needsStaticFrameRender = false;
+      orchard.update(0, gameState);
+      viewModel.update(0, 0, gameState);
+      hud.update(0, gameState, controller.currentContext, controller.camera, false);
+
+      renderer.clear();
+      renderer.render(orchard.scene, controller.camera);
+      renderer.clearDepth();
+      renderer.render(viewModel.scene, viewModel.camera);
+    }
   }
 
   if (!firstFrameRendered) {

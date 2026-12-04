@@ -40,6 +40,12 @@ export class FirstPersonController {
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly centerNDC = new THREE.Vector2(0, 0);
+  private readonly scratchForward = new THREE.Vector3();
+  private readonly scratchRight = new THREE.Vector3();
+  private readonly scratchMoveDir = new THREE.Vector3();
+  private readonly scratchUp = new THREE.Vector3(0, 1, 0);
+  private readonly scratchOccluders: THREE.Object3D[] = [];
+  private readonly scratchCanopies: THREE.Object3D[] = [];
 
   private yaw = 0;
   private pitch = -0.12;
@@ -265,8 +271,9 @@ export class FirstPersonController {
     }
 
     if (this.gameState.bucketState === 'carried') {
-      const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-      this.buckets.placeBucket(this.camera.position, forward, this.gameState);
+      this.scratchForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      this.buckets.placeBucket(this.camera.position, this.scratchForward, this.gameState);
+      this.orchard.requestShadowUpdate();
       this.sound.playBucketPlace(this.gameState.bucketTier);
       this.callbacks.onToast(
         `Placed ${this.gameState.bucketName} (${this.gameState.bucketTossRadius}m radius)`,
@@ -291,6 +298,7 @@ export class FirstPersonController {
   private pickUpPlacedBucket(): void {
     if (!this.gameState.hasBucket || this.gameState.bucketState !== 'placed') return;
     this.buckets.pickupBucket(this.gameState);
+    this.orchard.requestShadowUpdate();
     this.sound.playBucketPickup(this.gameState.bucketTier);
     this.callbacks.onToast(`Picked up ${this.gameState.bucketName}`, 'good');
   }
@@ -639,9 +647,24 @@ export class FirstPersonController {
   }
 
   private getMaxUnoccludedDistance(maxDistance: number): number {
+    const px = this.camera.position.x;
+    const pz = this.camera.position.z;
+    this.scratchOccluders.length = 0;
+    const entries = this.orchard.occluderEntries;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const dx = e.x - px;
+      const dz = e.z - pz;
+      const limit = maxDistance + e.radius;
+      if (dx * dx + dz * dz <= limit * limit) {
+        this.scratchOccluders.push(e.mesh);
+      }
+    }
+    if (this.scratchOccluders.length === 0) return maxDistance;
+
     this.raycaster.setFromCamera(this.centerNDC, this.camera);
     this.raycaster.far = maxDistance;
-    const occHits = this.raycaster.intersectObjects(this.orchard.occluders, false);
+    const occHits = this.raycaster.intersectObjects(this.scratchOccluders, false);
     return occHits.length > 0 ? occHits[0].distance : maxDistance;
   }
 
@@ -650,9 +673,16 @@ export class FirstPersonController {
     precomputedMaxDist?: number
   ): { cashewId: number; part: HitPart; point: THREE.Vector3 } | null {
     const effectiveMax = precomputedMaxDist ?? this.getMaxUnoccludedDistance(maxDistance);
+    const targets = this.cashews.getNearbyRaycastTargets(
+      this.camera.position.x,
+      this.camera.position.z,
+      effectiveMax
+    );
+    if (targets.length === 0) return null;
+
     this.raycaster.setFromCamera(this.centerNDC, this.camera);
     this.raycaster.far = effectiveMax;
-    const hits = this.raycaster.intersectObjects(this.cashews.getRaycastTargets(), false);
+    const hits = this.raycaster.intersectObjects(targets, false);
     if (hits.length === 0) return null;
 
     const obj = hits[0].object;
@@ -662,6 +692,24 @@ export class FirstPersonController {
     return { cashewId, part, point: hits[0].point };
   }
 
+  private isNearAnyStation(px: number, pz: number): boolean {
+    const maxSq = 6.5 * 6.5;
+    const stations = [
+      this.orchard.cratePos,
+      this.orchard.workbenchPos,
+      this.orchard.matPos,
+      this.orchard.scalePos,
+      this.orchard.terraceGatePos
+    ];
+    for (let i = 0; i < stations.length; i++) {
+      const s = stations[i];
+      const dx = px - s.x;
+      const dz = pz - s.z;
+      if (dx * dx + dz * dz <= maxSq) return true;
+    }
+    return false;
+  }
+
   private updateContextRaycast(): void {
     this.hoveredInteractable = null;
     this.hoveredBucket = false;
@@ -669,6 +717,8 @@ export class FirstPersonController {
     this.currentContext = { kind: 'default', hint: '' };
     let hoveredRipeCashewId: number | null = null;
 
+    const px = this.camera.position.x;
+    const pz = this.camera.position.z;
     const maxOcc5 = this.getMaxUnoccludedDistance(5.0);
     this.raycaster.setFromCamera(this.centerNDC, this.camera);
 
@@ -676,16 +726,24 @@ export class FirstPersonController {
     const bucketTarget = this.buckets.getRaycastTarget();
     let bucketHitDist = Infinity;
     if (bucketTarget) {
-      this.raycaster.far = Math.min(3.2, maxOcc5);
-      const bHits = this.raycaster.intersectObject(bucketTarget, false);
-      if (bHits.length > 0) {
-        bucketHitDist = bHits[0].distance;
+      const bdx = px - this.gameState.placedBucketPos.x;
+      const bdz = pz - this.gameState.placedBucketPos.z;
+      if (bdx * bdx + bdz * bdz <= 4.0 * 4.0) {
+        this.raycaster.far = Math.min(3.2, maxOcc5);
+        const bHits = this.raycaster.intersectObject(bucketTarget, false);
+        if (bHits.length > 0) {
+          bucketHitDist = bHits[0].distance;
+        }
       }
     }
 
-    this.raycaster.far = Math.min(3.8, maxOcc5);
-    const interactHits = this.raycaster.intersectObjects(this.orchard.interactables, false);
-    const stationHitDist = interactHits.length > 0 ? interactHits[0].distance : Infinity;
+    let stationHitDist = Infinity;
+    let interactHits: THREE.Intersection[] = [];
+    if (this.isNearAnyStation(px, pz)) {
+      this.raycaster.far = Math.min(3.8, maxOcc5);
+      interactHits = this.raycaster.intersectObjects(this.orchard.interactables, false);
+      stationHitDist = interactHits.length > 0 ? interactHits[0].distance : Infinity;
+    }
 
     if (bucketHitDist < stationHitDist && bucketHitDist <= 3.2) {
       this.hoveredBucket = true;
@@ -710,26 +768,39 @@ export class FirstPersonController {
       }
     }
 
-    // 2. Hook mode tree canopy check
+    // 2. Hook mode tree canopy check (broad-phase distance-filtered)
     if (this.gameState.hasBambooStick && this.gameState.toolMode === 'hook') {
-      this.raycaster.far = maxOcc5;
-      const treeHits = this.raycaster.intersectObjects(this.orchard.treeCanopyTargets, false);
-      if (treeHits.length > 0) {
-        const treeId = treeHits[0].object.userData.treeId as number | undefined;
-        if (treeId !== undefined) {
-          if (this.gameState.isNightfall) {
-            this.currentContext = { kind: 'rotten', hint: 'Too dark to harvest' };
+      this.scratchCanopies.length = 0;
+      const canopyEntries = this.orchard.treeCanopyEntries;
+      for (let i = 0; i < canopyEntries.length; i++) {
+        const c = canopyEntries[i];
+        const dx = c.x - px;
+        const dz = c.z - pz;
+        const limit = Math.max(7.5, maxOcc5 + c.radius);
+        if (dx * dx + dz * dz <= limit * limit) {
+          this.scratchCanopies.push(c.mesh);
+        }
+      }
+      if (this.scratchCanopies.length > 0) {
+        this.raycaster.far = maxOcc5;
+        const treeHits = this.raycaster.intersectObjects(this.scratchCanopies, false);
+        if (treeHits.length > 0) {
+          const treeId = treeHits[0].object.userData.treeId as number | undefined;
+          if (treeId !== undefined) {
+            if (this.gameState.isNightfall) {
+              this.currentContext = { kind: 'rotten', hint: 'Too dark to harvest' };
+              this.cashews.setHighlightedCashew(null);
+              return;
+            }
+            this.hoveredTreeId = treeId;
+            const tree = this.orchard.trees[treeId];
+            this.currentContext = {
+              kind: tree && tree.shakesLeft > 0 ? 'interact' : 'rotten',
+              hint: tree && tree.shakesLeft > 0 ? 'Shake Branch' : 'Branch Empty'
+            };
             this.cashews.setHighlightedCashew(null);
             return;
           }
-          this.hoveredTreeId = treeId;
-          const tree = this.orchard.trees[treeId];
-          this.currentContext = {
-            kind: tree && tree.shakesLeft > 0 ? 'interact' : 'rotten',
-            hint: tree && tree.shakesLeft > 0 ? 'Shake Branch' : 'Branch Empty'
-          };
-          this.cashews.setHighlightedCashew(null);
-          return;
         }
       }
       this.cashews.setHighlightedCashew(null);
@@ -878,10 +949,10 @@ export class FirstPersonController {
 
     let moveSpeed = 0;
     if (this.canProcessGameplayInput) {
-      const forward = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
-      const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
+      const forward = this.scratchForward.set(0, 0, -1).applyAxisAngle(this.scratchUp, this.yaw);
+      const right = this.scratchRight.set(1, 0, 0).applyAxisAngle(this.scratchUp, this.yaw);
 
-      const moveDir = new THREE.Vector3();
+      const moveDir = this.scratchMoveDir.set(0, 0, 0);
       if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveDir.add(forward);
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveDir.sub(forward);
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveDir.add(right);

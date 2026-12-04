@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { DEMO_GOAL_RUPEES, GameState } from '../game/GameState';
+import { DEMO_GOAL_RUPEES, GameState, GraphicsQuality } from '../game/GameState';
 
 export type InteractableType = 'crate' | 'shop' | 'mat' | 'scale' | 'terrace_gate';
 
@@ -35,12 +35,28 @@ interface PalmSway {
   speed: number;
 }
 
+export interface OccluderEntry {
+  mesh: THREE.Object3D;
+  x: number;
+  z: number;
+  radius: number;
+}
+
+export interface TreeCanopyEntry {
+  mesh: THREE.Object3D;
+  x: number;
+  z: number;
+  radius: number;
+}
+
 export class OrchardScene {
   public readonly scene: THREE.Scene;
   public readonly trees: CashewTree[] = [];
   public readonly interactables: THREE.Object3D[] = [];
   public readonly treeCanopyTargets: THREE.Object3D[] = [];
+  public readonly treeCanopyEntries: TreeCanopyEntry[] = [];
   public readonly occluders: THREE.Object3D[] = [];
+  public readonly occluderEntries: OccluderEntry[] = [];
   public readonly circleColliders: ColliderCircle[] = [];
   public readonly boxColliders: ColliderBox[] = [];
   public readonly terraceBarCollider: ColliderBox = {
@@ -63,11 +79,20 @@ export class OrchardScene {
   private scaleLanternLight!: THREE.PointLight;
 
   private dustMotes!: THREE.Points;
-  private dustBaseY!: Float32Array;
+  private readonly dustTimeUniform = { value: 0 };
+  private leafInst!: THREE.InstancedMesh;
+  private grassInst!: THREE.InstancedMesh;
+  private totalLeafCount = 0;
+  private totalGrassCount = 0;
   private palmSways: PalmSway[] = [];
   private readonly interiorBoulderSpots: THREE.Vector3[] = [];
   private seaMesh!: THREE.Mesh;
   private seaTex!: THREE.CanvasTexture;
+  private shadowUpdater?: () => void;
+  private shadowThrottleTimer = 0;
+  private readonly lastShadowSunDir = new THREE.Vector3();
+  private prevShadowEnabled: boolean | null = null;
+  private prevShadowType: THREE.ShadowMapType | null = null;
 
   private cratePileGroup!: THREE.Group;
   private crateInstancedMesh!: THREE.InstancedMesh;
@@ -124,6 +149,75 @@ export class OrchardScene {
     this.buildInstancedDryLeavesAndGrass();
     this.buildDustMotes();
     this.updateDaylight(0);
+    this.lastShadowSunDir.copy(this.scratchSunDir);
+  }
+
+  public setShadowUpdater(fn: () => void): void {
+    this.shadowUpdater = fn;
+  }
+
+  public requestShadowUpdate(): void {
+    this.shadowUpdater?.();
+  }
+
+  public applyQuality(quality: GraphicsQuality, renderer: THREE.WebGLRenderer): void {
+    const dprCap = quality === 'high' ? 1.75 : quality === 'balanced' ? 1.35 : 1.0;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, dprCap));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+
+    const nextShadowEnabled = quality !== 'low';
+    const nextShadowType =
+      quality === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    const nextMapSize = quality === 'high' ? 2048 : 1024;
+
+    const shaderFlagsChanged =
+      this.prevShadowEnabled !== nextShadowEnabled ||
+      (nextShadowEnabled && this.prevShadowType !== nextShadowType);
+
+    renderer.shadowMap.enabled = nextShadowEnabled;
+    renderer.shadowMap.type = nextShadowType;
+    this.sunLight.castShadow = nextShadowEnabled;
+
+    if (this.sunLight.shadow.mapSize.x !== nextMapSize) {
+      this.sunLight.shadow.mapSize.set(nextMapSize, nextMapSize);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+
+    if (shaderFlagsChanged) {
+      const seenMats = new Set<THREE.Material>();
+      this.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m && !seenMats.has(m)) {
+              seenMats.add(m);
+              m.needsUpdate = true;
+            }
+          }
+        }
+      });
+    }
+
+    this.prevShadowEnabled = nextShadowEnabled;
+    this.prevShadowType = nextShadowType;
+
+    const isLow = quality === 'low';
+    this.dustMotes.visible = !isLow;
+    if (this.grassInst) {
+      this.grassInst.count = isLow
+        ? Math.ceil(this.totalGrassCount * 0.5)
+        : this.totalGrassCount;
+    }
+    if (this.leafInst) {
+      this.leafInst.count = isLow
+        ? Math.ceil(this.totalLeafCount * 0.5)
+        : this.totalLeafCount;
+    }
+
+    this.requestShadowUpdate();
   }
 
   /**
@@ -295,10 +389,10 @@ export class OrchardScene {
     this.sunLight = new THREE.DirectionalLight(0xfff3d6, 2.2);
     this.sunLight.position.set(34, 28, -16);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
     this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 120;
-    const d = 35;
+    this.sunLight.shadow.camera.far = 95;
+    const d = 28;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -778,13 +872,11 @@ export class OrchardScene {
     extGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
     const extMesh = new THREE.Mesh(
       extGeo,
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.92,
-        metalness: 0.02
+      new THREE.MeshLambertMaterial({
+        vertexColors: true
       })
     );
-    extMesh.receiveShadow = true;
+    extMesh.receiveShadow = false;
     this.scene.add(extMesh);
 
     // 3. Shimmering Arabian Sea Water Plane (y = -3.8m) + Shoreline Foam Band
@@ -835,6 +927,21 @@ export class OrchardScene {
     return merged;
   }
 
+  private bakeStaticPart(
+    geo: THREE.BufferGeometry,
+    matrix?: THREE.Matrix4,
+    keepUv = false
+  ): THREE.BufferGeometry {
+    const part = geo.index ? geo.toNonIndexed() : geo.clone();
+    if (matrix) part.applyMatrix4(matrix);
+    if (!part.attributes.normal) part.computeVertexNormals();
+    if (!keepUv && part.attributes.uv) {
+      part.deleteAttribute('uv');
+    }
+    geo.dispose();
+    return part;
+  }
+
   private createColoredPart(
     geo: THREE.BufferGeometry,
     colorHex: number,
@@ -857,18 +964,17 @@ export class OrchardScene {
   }
 
   private buildGroundedExteriorTreesAndPalms(): void {
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e2a, roughness: 0.92 });
-    const palmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x73563d, roughness: 0.88 });
-    const crownMat = new THREE.MeshStandardMaterial({
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5c3e2a });
+    const palmTrunkMat = new THREE.MeshLambertMaterial({ color: 0x73563d });
+    const crownMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness: 0.77,
       flatShading: true,
       side: THREE.DoubleSide
     });
     const canopyMats = [
-      new THREE.MeshStandardMaterial({ color: 0x35622c, roughness: 0.86, flatShading: true }),
-      new THREE.MeshStandardMaterial({ color: 0x447533, roughness: 0.84, flatShading: true }),
-      new THREE.MeshStandardMaterial({ color: 0x2d5426, roughness: 0.88, flatShading: true })
+      new THREE.MeshLambertMaterial({ color: 0x35622c, flatShading: true }),
+      new THREE.MeshLambertMaterial({ color: 0x447533, flatShading: true }),
+      new THREE.MeshLambertMaterial({ color: 0x2d5426, flatShading: true })
     ];
 
     // Pre-build a single reusable frond geometry template (1 rib + 6 blades) in local frond space
@@ -1076,10 +1182,10 @@ export class OrchardScene {
   }
 
   private buildVillageAtmosphere(): void {
-    const soilPathMat = new THREE.MeshStandardMaterial({ color: 0xb05336, roughness: 0.94 });
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x7b3927, roughness: 0.94, flatShading: true });
-    const shrubMatA = new THREE.MeshStandardMaterial({ color: 0x3f7332, roughness: 0.85, flatShading: true });
-    const shrubMatB = new THREE.MeshStandardMaterial({ color: 0x568739, roughness: 0.84, flatShading: true });
+    const soilPathMat = new THREE.MeshLambertMaterial({ color: 0xb05336 });
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x7b3927, flatShading: true });
+    const shrubMatA = new THREE.MeshLambertMaterial({ color: 0x3f7332, flatShading: true });
+    const shrubMatB = new THREE.MeshLambertMaterial({ color: 0x568739, flatShading: true });
 
     // 1. Winding red-laterite village footpath leading outward from south Kanta Gate (10.8, 21.5)
     const pathPts: THREE.Vector3[] = [];
@@ -1105,15 +1211,15 @@ export class OrchardScene {
     const mergedPath = this.mergeBakedGeometries(pathGeos);
     if (mergedPath) {
       const pathMesh = new THREE.Mesh(mergedPath, soilPathMat);
-      pathMesh.receiveShadow = true;
+      pathMesh.receiveShadow = false;
       this.scene.add(pathMesh);
     }
 
-    // 2. Small distant Konkan village houses (ghars) nestled cleanly on terrain pads
-    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf2e4cc, roughness: 0.88 });
-    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x7a3423, roughness: 0.92 });
-    const roofTileMat = new THREE.MeshStandardMaterial({ color: 0xb5492b, roughness: 0.78 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x553620, roughness: 0.85 });
+    // 2. Small distant Konkan village houses (ghars) merged by material (outside shadow frustum)
+    const creamMat = new THREE.MeshLambertMaterial({ color: 0xf2e4cc });
+    const plinthMat = new THREE.MeshLambertMaterial({ color: 0x7a3423 });
+    const roofTileMat = new THREE.MeshLambertMaterial({ color: 0xb5492b });
+    const woodMat = new THREE.MeshLambertMaterial({ color: 0x553620 });
 
     const houseSpots: [number, number, number][] = [
       [-48, 36, 0.55],
@@ -1121,44 +1227,59 @@ export class OrchardScene {
       [40, 48, -0.45]
     ];
 
+    const vPlinthGeos: THREE.BufferGeometry[] = [];
+    const vBodyGeos: THREE.BufferGeometry[] = [];
+    const vWoodGeos: THREE.BufferGeometry[] = [];
+    const vRoofGeos: THREE.BufferGeometry[] = [];
+    const houseMat4 = new THREE.Matrix4();
+    const localPartMat4 = new THREE.Matrix4();
+
     houseSpots.forEach(([hx, hz, rotY]) => {
       const y = this.getExteriorHeight(hx, hz);
       if (y < -1.5) return;
 
-      const house = new THREE.Group();
-      house.position.set(hx, y, hz);
-      house.rotation.y = rotY;
+      this.scratchDummy.position.set(hx, y, hz);
+      this.scratchDummy.rotation.set(0, rotY, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      houseMat4.copy(this.scratchDummy.matrix);
 
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(6.8, 2.2, 5.4), plinthMat);
-      plinth.position.y = -0.7;
-      plinth.receiveShadow = true;
-      house.add(plinth);
+      const addHouseBox = (
+        target: THREE.BufferGeometry[],
+        geo: THREE.BufferGeometry,
+        px: number,
+        py: number,
+        pz: number,
+        ry = 0,
+        sx = 1,
+        sy = 1,
+        sz = 1
+      ) => {
+        this.scratchDummy.position.set(px, py, pz);
+        this.scratchDummy.rotation.set(0, ry, 0);
+        this.scratchDummy.scale.set(sx, sy, sz);
+        this.scratchDummy.updateMatrix();
+        localPartMat4.multiplyMatrices(houseMat4, this.scratchDummy.matrix);
+        target.push(this.bakeStaticPart(geo, localPartMat4, false));
+      };
 
-      const body = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.5, 4.2), creamMat);
-      body.position.set(0, 1.65, -0.2);
-      body.castShadow = true;
-      body.receiveShadow = true;
-      house.add(body);
-
-      const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.65, 0.1), woodMat);
-      door.position.set(0, 1.25, 1.92);
-      house.add(door);
-
+      addHouseBox(vPlinthGeos, new THREE.BoxGeometry(6.8, 2.2, 5.4), 0, -0.7, 0);
+      addHouseBox(vBodyGeos, new THREE.BoxGeometry(5.6, 2.5, 4.2), 0, 1.65, -0.2);
+      addHouseBox(vWoodGeos, new THREE.BoxGeometry(0.95, 1.65, 0.1), 0, 1.25, 1.92);
       for (const px of [-2.4, 2.4]) {
-        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.2, 0.18), woodMat);
-        pillar.position.set(px, 1.5, 2.45);
-        house.add(pillar);
+        addHouseBox(vWoodGeos, new THREE.BoxGeometry(0.18, 2.2, 0.18), px, 1.5, 2.45);
       }
-
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.6, 1.7, 4), roofTileMat);
-      roof.position.set(0, 3.65, 0.1);
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(1.22, 1.0, 1.05);
-      roof.castShadow = true;
-      house.add(roof);
-
-      this.scene.add(house);
+      addHouseBox(vRoofGeos, new THREE.ConeGeometry(4.6, 1.7, 4), 0, 3.65, 0.1, Math.PI / 4, 1.22, 1.0, 1.05);
     });
+
+    const addStaticMerged = (geos: THREE.BufferGeometry[], mat: THREE.Material) => {
+      const mGeo = this.mergeBakedGeometries(geos);
+      if (mGeo) this.scene.add(new THREE.Mesh(mGeo, mat));
+    };
+    addStaticMerged(vPlinthGeos, plinthMat);
+    addStaticMerged(vBodyGeos, creamMat);
+    addStaticMerged(vWoodGeos, woodMat);
+    addStaticMerged(vRoofGeos, roofTileMat);
 
     // 3. Laterite boulders & tropical fern/shrub clusters just outside the waist-high wall (merged)
     const rockGeos: THREE.BufferGeometry[] = [];
@@ -1219,8 +1340,6 @@ export class OrchardScene {
     const mergedRocks = this.mergeBakedGeometries(rockGeos);
     if (mergedRocks) {
       const rocks = new THREE.Mesh(mergedRocks, rockMat);
-      rocks.castShadow = true;
-      rocks.receiveShadow = true;
       this.scene.add(rocks);
     }
     const mergedShrubA = this.mergeBakedGeometries(shrubAGeos);
@@ -1239,6 +1358,7 @@ export class OrchardScene {
     const blockBGeos: THREE.BufferGeometry[] = [];
     const wallTransform = new THREE.Matrix4();
     const localMat = new THREE.Matrix4();
+    const wallProxyMat = new THREE.MeshBasicMaterial({ visible: false });
 
     const addRuggedWall = (x1: number, z1: number, x2: number, z2: number) => {
       const dx = x2 - x1;
@@ -1253,6 +1373,21 @@ export class OrchardScene {
       this.scratchDummy.scale.set(1, 1, 1);
       this.scratchDummy.updateMatrix();
       wallTransform.copy(this.scratchDummy.matrix);
+
+      // Lightweight per-segment raycast occluder proxy (avoids 1,956-tri merged wall raycasts)
+      const proxy = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.12, len), wallProxyMat);
+      proxy.position.set(cx, 0.56, cz);
+      proxy.rotation.set(0, angle, 0);
+      proxy.matrixAutoUpdate = false;
+      proxy.updateMatrix();
+      proxy.matrixWorld.copy(proxy.matrix);
+      this.occluders.push(proxy);
+      this.occluderEntries.push({
+        mesh: proxy,
+        x: cx,
+        z: cz,
+        radius: Math.hypot(0.34, len * 0.5)
+      });
 
       const baseH = 0.78;
       this.scratchDummy.position.set(0, baseH / 2, 0);
@@ -1303,7 +1438,6 @@ export class OrchardScene {
       m.castShadow = true;
       m.receiveShadow = true;
       this.scene.add(m);
-      this.occluders.push(m);
     }
     const mergedBlockA = this.mergeBakedGeometries(blockAGeos);
     if (mergedBlockA) {
@@ -1311,7 +1445,6 @@ export class OrchardScene {
       m.castShadow = true;
       m.receiveShadow = true;
       this.scene.add(m);
-      this.occluders.push(m);
     }
     const mergedBlockB = this.mergeBakedGeometries(blockBGeos);
     if (mergedBlockB) {
@@ -1319,7 +1452,6 @@ export class OrchardScene {
       m.castShadow = true;
       m.receiveShadow = true;
       this.scene.add(m);
-      this.occluders.push(m);
     }
   }
 
@@ -1356,16 +1488,24 @@ export class OrchardScene {
     lookoutPad.receiveShadow = true;
     gate.add(lookoutPad);
 
+    const curbGeos: THREE.BufferGeometry[] = [];
     for (const [cx, cz, cw, cd] of [
       [-3.3, -2.9, 0.28, 3.8],
       [3.3, -2.9, 0.28, 3.8],
       [0, -4.72, 6.88, 0.28]
     ] as [number, number, number, number][]) {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.42, cd), stoneMat);
-      curb.position.set(cx, 0.21, cz);
-      curb.castShadow = true;
-      curb.receiveShadow = true;
-      gate.add(curb);
+      this.scratchDummy.position.set(cx, 0.21, cz);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      curbGeos.push(this.bakeStaticPart(new THREE.BoxGeometry(cw, 0.42, cd), this.scratchDummy.matrix));
+    }
+    const mergedCurbs = this.mergeBakedGeometries(curbGeos);
+    if (mergedCurbs) {
+      const curbsMesh = new THREE.Mesh(mergedCurbs, stoneMat);
+      curbsMesh.castShadow = true;
+      curbsMesh.receiveShadow = true;
+      gate.add(curbsMesh);
     }
 
     const header = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.24, 0.34), woodMat);
@@ -1428,50 +1568,78 @@ export class OrchardScene {
     const houseGroup = new THREE.Group();
     houseGroup.position.set(-2.2, 0, 18.8);
 
+    const houseWallGeos: THREE.BufferGeometry[] = [];
+    const houseSkirtGeos: THREE.BufferGeometry[] = [];
+    const houseWoodGeos: THREE.BufferGeometry[] = [];
+    const houseShutterGeos: THREE.BufferGeometry[] = [];
+    const houseRoofGeos: THREE.BufferGeometry[] = [];
+    const houseOcclProxyMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    const pushHousePart = (
+      target: THREE.BufferGeometry[],
+      geo: THREE.BufferGeometry,
+      px: number,
+      py: number,
+      pz: number,
+      rx = 0,
+      ry = 0,
+      rz = 0,
+      keepUv = false
+    ) => {
+      this.scratchDummy.position.set(px, py, pz);
+      this.scratchDummy.rotation.set(rx, ry, rz);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      target.push(this.bakeStaticPart(geo, this.scratchDummy.matrix, keepUv));
+    };
+
+    const addHouseWallOccluder = (w: number, h: number, d: number, lx: number, ly: number, lz: number) => {
+      const proxy = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), houseOcclProxyMat);
+      const wx = houseGroup.position.x + lx;
+      const wy = houseGroup.position.y + ly;
+      const wz = houseGroup.position.z + lz;
+      proxy.position.set(wx, wy, wz);
+      proxy.matrixAutoUpdate = false;
+      proxy.updateMatrix();
+      proxy.matrixWorld.copy(proxy.matrix);
+      this.occluders.push(proxy);
+      this.occluderEntries.push({
+        mesh: proxy,
+        x: wx,
+        z: wz,
+        radius: Math.hypot(w * 0.5, d * 0.5)
+      });
+    };
+
     // Raised red laterite plinth covering verandah + enclosed 4-walled house
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.36, 9.2), plinthMat);
     plinth.position.set(0, 0.18, 2.1);
     plinth.receiveShadow = true;
     plinth.castShadow = true;
     houseGroup.add(plinth);
+    addHouseWallOccluder(13.2, 0.36, 9.2, 0, 0.18, 2.1);
 
     // Four solid thick limewashed plaster walls enclosing x: -6.4..6.4, z: 0.2..6.5 (world z: 19.0..25.3)
     const wallH = 3.15;
     const wallY = 0.36 + wallH / 2;
 
-    const frontWall = new THREE.Mesh(new THREE.BoxGeometry(12.8, wallH, 0.36), wallMat);
-    frontWall.position.set(0, wallY, 0.38);
-    frontWall.castShadow = true;
-    frontWall.receiveShadow = true;
-    houseGroup.add(frontWall);
+    pushHousePart(houseWallGeos, new THREE.BoxGeometry(12.8, wallH, 0.36), 0, wallY, 0.38, 0, 0, 0, true);
+    addHouseWallOccluder(12.8, wallH, 0.36, 0, wallY, 0.38);
 
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(12.8, wallH, 0.36), wallMat);
-    backWall.position.set(0, wallY, 6.32);
-    backWall.castShadow = true;
-    backWall.receiveShadow = true;
-    houseGroup.add(backWall);
+    pushHousePart(houseWallGeos, new THREE.BoxGeometry(12.8, wallH, 0.36), 0, wallY, 6.32, 0, 0, 0, true);
+    addHouseWallOccluder(12.8, wallH, 0.36, 0, wallY, 6.32);
 
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.36, wallH, 6.3), wallMat);
-    leftWall.position.set(-6.22, wallY, 3.35);
-    leftWall.castShadow = true;
-    leftWall.receiveShadow = true;
-    houseGroup.add(leftWall);
+    pushHousePart(houseWallGeos, new THREE.BoxGeometry(0.36, wallH, 6.3), -6.22, wallY, 3.35, 0, 0, 0, true);
+    addHouseWallOccluder(0.36, wallH, 6.3, -6.22, wallY, 3.35);
 
-    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.36, wallH, 6.3), wallMat);
-    rightWall.position.set(6.22, wallY, 3.35);
-    rightWall.castShadow = true;
-    rightWall.receiveShadow = true;
-    houseGroup.add(rightWall);
+    pushHousePart(houseWallGeos, new THREE.BoxGeometry(0.36, wallH, 6.3), 6.22, wallY, 3.35, 0, 0, 0, true);
+    addHouseWallOccluder(0.36, wallH, 6.3, 6.22, wallY, 3.35);
 
     // 0.38m-tall red-oxide / terracotta skirting band (#8F3926) wrapped flush above the plinth
     const skirtH = 0.38;
     const skirtY = 0.36 + skirtH / 2;
     const addSkirting = (w: number, d: number, x: number, z: number) => {
-      const band = new THREE.Mesh(new THREE.BoxGeometry(w, skirtH, d), skirtingMat);
-      band.position.set(x, skirtY, z);
-      band.castShadow = true;
-      band.receiveShadow = true;
-      houseGroup.add(band);
+      pushHousePart(houseSkirtGeos, new THREE.BoxGeometry(w, skirtH, d), x, skirtY, z);
     };
     // Front skirting split cleanly around the front doorway (x: -2.175..-0.425)
     addSkirting(4.25, 0.03, -4.295, 0.195);
@@ -1482,29 +1650,32 @@ export class OrchardScene {
     addSkirting(0.03, 6.34, 6.405, 3.35);
 
     // Recessed wooden double front door with frame
-    const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.35, 0.14), woodMat);
-    doorFrame.position.set(-1.3, 1.54, 0.18);
-    houseGroup.add(doorFrame);
+    pushHousePart(houseWoodGeos, new THREE.BoxGeometry(1.75, 2.35, 0.14), -1.3, 1.54, 0.18);
 
     for (const dx of [-0.41, 0.41]) {
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.76, 2.14, 0.08), shutterMat);
-      panel.position.set(-1.3 + dx, 1.48, 0.13);
-      houseGroup.add(panel);
+      pushHousePart(houseShutterGeos, new THREE.BoxGeometry(0.76, 2.14, 0.08), -1.3 + dx, 1.48, 0.13);
     }
 
     // Helper for framed wooden shuttered windows
+    const winMat4 = new THREE.Matrix4();
+    const winLocalMat4 = new THREE.Matrix4();
     const addShutteredWindow = (wx: number, wy: number, wz: number, rotY = 0) => {
-      const win = new THREE.Group();
-      win.position.set(wx, wy, wz);
-      win.rotation.y = rotY;
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.06, 0.12), woodMat);
-      win.add(frame);
+      this.scratchDummy.position.set(wx, wy, wz);
+      this.scratchDummy.rotation.set(0, rotY, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      winMat4.copy(this.scratchDummy.matrix);
+      houseWoodGeos.push(this.bakeStaticPart(new THREE.BoxGeometry(1.22, 1.06, 0.12), winMat4));
       for (const sx of [-0.27, 0.27]) {
-        const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.88, 0.07), shutterMat);
-        shutter.position.set(sx, 0, -0.05);
-        win.add(shutter);
+        this.scratchDummy.position.set(sx, 0, -0.05);
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1, 1, 1);
+        this.scratchDummy.updateMatrix();
+        winLocalMat4.multiplyMatrices(winMat4, this.scratchDummy.matrix);
+        houseShutterGeos.push(
+          this.bakeStaticPart(new THREE.BoxGeometry(0.48, 0.88, 0.07), winLocalMat4)
+        );
       }
-      houseGroup.add(win);
     };
 
     // 2 front verandah windows + left, right & back house windows
@@ -1523,29 +1694,16 @@ export class OrchardScene {
     const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 0.34, bevelEnabled: false });
     gableGeo.rotateY(-Math.PI / 2);
 
-    const westGable = new THREE.Mesh(gableGeo, wallMat);
-    westGable.position.set(-6.05, 0, 0);
-    westGable.castShadow = true;
-    houseGroup.add(westGable);
-
-    const eastGable = new THREE.Mesh(gableGeo, wallMat);
-    eastGable.position.set(6.39, 0, 0);
-    eastGable.castShadow = true;
-    houseGroup.add(eastGable);
+    pushHousePart(houseWallGeos, gableGeo.clone(), -6.05, 0, 0, 0, 0, 0, true);
+    pushHousePart(houseWallGeos, gableGeo, 6.39, 0, 0, 0, 0, 0, true);
 
     // Teak verandah pillars supporting front overhang
     for (const px of [-5.8, -2.0, 2.0, 5.8]) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.9, 0.24), woodMat);
-      pillar.position.set(px, 1.81, -1.85);
-      pillar.castShadow = true;
-      houseGroup.add(pillar);
+      pushHousePart(houseWoodGeos, new THREE.BoxGeometry(0.24, 2.9, 0.24), px, 1.81, -1.85);
     }
 
     // Horizontal verandah tie-beam + small "SAWANT BAUG" plaque
-    const frontBeam = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.22, 0.22), woodMat);
-    frontBeam.position.set(0, 3.22, -1.85);
-    frontBeam.castShadow = true;
-    houseGroup.add(frontBeam);
+    pushHousePart(houseWoodGeos, new THREE.BoxGeometry(12.2, 0.22, 0.22), 0, 3.22, -1.85);
 
     const verandahPlaque = new THREE.Mesh(
       new THREE.BoxGeometry(2.35, 0.56, 0.08),
@@ -1564,12 +1722,17 @@ export class OrchardScene {
       const dy = yEnd - yStart;
       const slopeLen = Math.hypot(dz, dy);
       const pitchAngle = Math.atan2(dy, dz);
-      const slopeMesh = new THREE.Mesh(new THREE.BoxGeometry(13.9, 0.18, slopeLen), tileMat);
-      slopeMesh.position.set(0, (yStart + yEnd) / 2, (zStart + zEnd) / 2);
-      slopeMesh.rotation.x = -pitchAngle;
-      slopeMesh.castShadow = true;
-      slopeMesh.receiveShadow = true;
-      houseGroup.add(slopeMesh);
+      pushHousePart(
+        houseRoofGeos,
+        new THREE.BoxGeometry(13.9, 0.18, slopeLen),
+        0,
+        (yStart + yEnd) / 2,
+        (zStart + zEnd) / 2,
+        -pitchAngle,
+        0,
+        0,
+        true
+      );
     };
 
     buildRoofSlope(2.4, 5.45, -2.65, 3.16); // Front slope over house + verandah
@@ -1583,18 +1746,34 @@ export class OrchardScene {
     houseGroup.add(ridgeCap);
 
     for (let rx = -5.76; rx <= 5.76; rx += 1.28) {
-      const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.55), shutterMat);
-      rafter.position.set(rx, 3.12, -2.42);
-      rafter.rotation.x = 0.42;
-      houseGroup.add(rafter);
+      pushHousePart(houseShutterGeos, new THREE.BoxGeometry(0.1, 0.12, 0.55), rx, 3.12, -2.42, 0.42);
     }
 
     // Konkan Verandah Details: terracotta clay water pot (matka) on verandah plinth corner
     // and neat split firewood stack against the shaded west side wall
-    this.addVerandahProps(houseGroup, woodMat, skirtingMat);
+    this.addVerandahProps(houseGroup, houseWoodGeos, houseSkirtGeos);
+
+    const addHouseMerged = (
+      geos: THREE.BufferGeometry[],
+      mat: THREE.Material,
+      castShadow: boolean,
+      receiveShadow: boolean
+    ) => {
+      const mGeo = this.mergeBakedGeometries(geos);
+      if (!mGeo) return;
+      const mesh = new THREE.Mesh(mGeo, mat);
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = receiveShadow;
+      houseGroup.add(mesh);
+    };
+
+    addHouseMerged(houseWallGeos, wallMat, true, true);
+    addHouseMerged(houseSkirtGeos, skirtingMat, true, true);
+    addHouseMerged(houseWoodGeos, woodMat, true, false);
+    addHouseMerged(houseShutterGeos, shutterMat, false, false);
+    addHouseMerged(houseRoofGeos, tileMat, true, true);
 
     this.scene.add(houseGroup);
-    this.occluders.push(plinth, frontWall, backWall, leftWall, rightWall);
     // Solid AABB collision covering all 4 walls and verandah plinth
     this.boxColliders.push({ minX: -8.9, maxX: 4.5, minZ: 16.3, maxZ: 25.6 });
     // Tight collider for the firewood stack tucked against the west side wall
@@ -1867,8 +2046,8 @@ export class OrchardScene {
 
   private addVerandahProps(
     houseGroup: THREE.Group,
-    woodMat: THREE.Material,
-    terracottaMat: THREE.Material
+    houseWoodGeos: THREE.BufferGeometry[],
+    houseSkirtGeos: THREE.BufferGeometry[]
   ): void {
     // 1. Terracotta clay water pot (matka) on the front-east corner of the verandah plinth
     const matkaGroup = new THREE.Group();
@@ -1907,14 +2086,14 @@ export class OrchardScene {
     matkaGroup.add(lid);
     houseGroup.add(matkaGroup);
 
-    // 2. Neat stack of split firewood tucked against the shaded west side wall of the house
-    const woodStack = new THREE.Group();
-    woodStack.position.set(-6.82, 0, 1.25);
-
+    // 2. Neat stack of split firewood tucked against the shaded west side wall of the house (merged)
     const splitBarkMat = new THREE.MeshStandardMaterial({ color: 0x56351f, roughness: 0.92, flatShading: true });
     const splitHeartMat = new THREE.MeshStandardMaterial({ color: 0xc2935e, roughness: 0.85 });
-    const logGeo = new THREE.CylinderGeometry(0.082, 0.092, 0.82, 6);
-    logGeo.rotateX(Math.PI / 2);
+    const barkGeos: THREE.BufferGeometry[] = [];
+    const heartGeos: THREE.BufferGeometry[] = [];
+
+    const stackOx = -6.82;
+    const stackOz = 1.25;
 
     const rows = [
       { count: 4, y: 0.075, xStart: -0.22 },
@@ -1924,107 +2103,130 @@ export class OrchardScene {
     let logIdx = 0;
     for (const row of rows) {
       for (let i = 0; i < row.count; i++) {
-        const log = new THREE.Mesh(logGeo, logIdx % 3 === 0 ? splitHeartMat : splitBarkMat);
-        log.position.set(
-          row.xStart + i * 0.145 + (logIdx % 2 === 0 ? 0.008 : -0.008),
+        const logGeo = new THREE.CylinderGeometry(0.082, 0.092, 0.82, 6);
+        logGeo.rotateX(Math.PI / 2);
+        this.scratchDummy.position.set(
+          stackOx + row.xStart + i * 0.145 + (logIdx % 2 === 0 ? 0.008 : -0.008),
           row.y,
-          ((logIdx % 3) - 1) * 0.025
+          stackOz + ((logIdx % 3) - 1) * 0.025
         );
-        log.scale.set(1.08, 0.78, 1);
-        log.rotation.z = ((logIdx % 5) - 2) * 0.08;
-        log.castShadow = true;
-        log.receiveShadow = true;
-        woodStack.add(log);
+        this.scratchDummy.scale.set(1.08, 0.78, 1);
+        this.scratchDummy.rotation.set(0, 0, ((logIdx % 5) - 2) * 0.08);
+        this.scratchDummy.updateMatrix();
+        const baked = this.bakeStaticPart(logGeo, this.scratchDummy.matrix, false);
+        if (logIdx % 3 === 0) heartGeos.push(baked);
+        else barkGeos.push(baked);
         logIdx++;
       }
     }
 
     // Small chopping stump beside the firewood stack
-    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.32, 7), woodMat);
-    stump.position.set(-0.04, 0.16, -0.58);
-    stump.castShadow = true;
-    stump.receiveShadow = true;
-    woodStack.add(stump);
+    this.scratchDummy.position.set(stackOx - 0.04, 0.16, stackOz - 0.58);
+    this.scratchDummy.rotation.set(0, 0, 0);
+    this.scratchDummy.scale.set(1, 1, 1);
+    this.scratchDummy.updateMatrix();
+    houseWoodGeos.push(
+      this.bakeStaticPart(new THREE.CylinderGeometry(0.16, 0.19, 0.32, 7), this.scratchDummy.matrix)
+    );
 
-    const stumpTop = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.02, 7), splitHeartMat);
-    stumpTop.position.set(-0.04, 0.32, -0.58);
-    woodStack.add(stumpTop);
+    this.scratchDummy.position.set(stackOx - 0.04, 0.32, stackOz - 0.58);
+    this.scratchDummy.updateMatrix();
+    heartGeos.push(
+      this.bakeStaticPart(new THREE.CylinderGeometry(0.15, 0.15, 0.02, 7), this.scratchDummy.matrix)
+    );
 
     // Subtle terracotta rain-splash curb stone beside the stack
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.85), terracottaMat);
-    curb.position.set(-0.34, 0.04, 0.0);
-    curb.receiveShadow = true;
-    woodStack.add(curb);
+    this.scratchDummy.position.set(stackOx - 0.34, 0.04, stackOz);
+    this.scratchDummy.updateMatrix();
+    houseSkirtGeos.push(
+      this.bakeStaticPart(new THREE.BoxGeometry(0.12, 0.08, 0.85), this.scratchDummy.matrix)
+    );
 
-    houseGroup.add(woodStack);
+    const mergedBark = this.mergeBakedGeometries(barkGeos);
+    if (mergedBark) {
+      const m = new THREE.Mesh(mergedBark, splitBarkMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      houseGroup.add(m);
+    }
+    const mergedHeart = this.mergeBakedGeometries(heartGeos);
+    if (mergedHeart) {
+      const m = new THREE.Mesh(mergedHeart, splitHeartMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      houseGroup.add(m);
+    }
   }
 
   private buildTulsiVrindavan(wallMat: THREE.Material, terracottaMat: THREE.Material): void {
     const tulsi = new THREE.Group();
     tulsi.position.set(-6.8, 0, 15.2);
 
-    const baseStep = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.14, 0.9), terracottaMat);
-    baseStep.position.y = 0.07;
-    baseStep.castShadow = true;
-    baseStep.receiveShadow = true;
-    tulsi.add(baseStep);
+    const wallGeos: THREE.BufferGeometry[] = [];
+    const terraGeos: THREE.BufferGeometry[] = [];
+    const bushParts: THREE.BufferGeometry[] = [];
 
-    const midStep = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.14, 0.72), wallMat);
-    midStep.position.y = 0.21;
-    midStep.castShadow = true;
-    midStep.receiveShadow = true;
-    tulsi.add(midStep);
+    const pushBox = (target: THREE.BufferGeometry[], w: number, h: number, d: number, y: number, keepUv = false) => {
+      this.scratchDummy.position.set(0, y, 0);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      target.push(this.bakeStaticPart(new THREE.BoxGeometry(w, h, d), this.scratchDummy.matrix, keepUv));
+    };
 
-    const pedestal = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.54), wallMat);
-    pedestal.position.y = 0.56;
-    pedestal.castShadow = true;
-    pedestal.receiveShadow = true;
-    tulsi.add(pedestal);
+    pushBox(terraGeos, 0.9, 0.14, 0.9, 0.07);
+    pushBox(wallGeos, 0.72, 0.14, 0.72, 0.21, true);
+    pushBox(wallGeos, 0.54, 0.56, 0.54, 0.56, true);
+    pushBox(terraGeos, 0.64, 0.12, 0.64, 0.9);
 
-    const crown = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.12, 0.64), terracottaMat);
-    crown.position.y = 0.9;
-    crown.castShadow = true;
-    crown.receiveShadow = true;
-    tulsi.add(crown);
-
-    // Tiny front diya niche facing the courtyard
-    const nicheBack = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.18, 0.04),
-      new THREE.MeshStandardMaterial({ color: 0x3b1f16, roughness: 0.95 })
-    );
-    nicheBack.position.set(0, 0.62, -0.265);
-    tulsi.add(nicheBack);
-
-    const diya = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.045, 0.025, 0.03, 7),
-      new THREE.MeshStandardMaterial({ color: 0xb85032, roughness: 0.75 })
-    );
-    diya.position.set(0, 0.545, -0.28);
-    tulsi.add(diya);
-
-    const soil = new THREE.Mesh(
-      new THREE.BoxGeometry(0.44, 0.05, 0.44),
-      new THREE.MeshStandardMaterial({ color: 0x4a2b1a, roughness: 0.96 })
-    );
-    soil.position.y = 0.95;
-    tulsi.add(soil);
-
-    // Leafy green Tulsi bush
-    const stemMat = new THREE.MeshStandardMaterial({ color: 0x5c4228, roughness: 0.9 });
-    const leafMats = [
-      new THREE.MeshStandardMaterial({ color: 0x3d7a32, roughness: 0.82, flatShading: true }),
-      new THREE.MeshStandardMaterial({ color: 0x4e8f3b, roughness: 0.8, flatShading: true }),
-      new THREE.MeshStandardMaterial({ color: 0x62a344, roughness: 0.78, flatShading: true })
-    ];
-
-    for (let s = 0; s < 5; s++) {
-      const ang = (s / 5) * Math.PI * 2 + 0.3;
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.018, 0.24, 5), stemMat);
-      stem.position.set(Math.cos(ang) * 0.05, 1.07, Math.sin(ang) * 0.05);
-      stem.rotation.set(Math.sin(ang) * 0.25, 0, -Math.cos(ang) * 0.25);
-      tulsi.add(stem);
+    const mergedWall = this.mergeBakedGeometries(wallGeos);
+    if (mergedWall) {
+      const m = new THREE.Mesh(mergedWall, wallMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      tulsi.add(m);
+    }
+    const mergedTerra = this.mergeBakedGeometries(terraGeos);
+    if (mergedTerra) {
+      const m = new THREE.Mesh(mergedTerra, terracottaMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      tulsi.add(m);
     }
 
+    // Tiny front diya niche + soil + leafy bush merged as 1 vertex-colored mesh
+    this.scratchDummy.position.set(0, 0.62, -0.265);
+    this.scratchDummy.rotation.set(0, 0, 0);
+    this.scratchDummy.scale.set(1, 1, 1);
+    this.scratchDummy.updateMatrix();
+    const nicheGeo = new THREE.BoxGeometry(0.16, 0.18, 0.04);
+    bushParts.push(this.createColoredPart(nicheGeo, 0x3b1f16, this.scratchDummy.matrix));
+    nicheGeo.dispose();
+
+    this.scratchDummy.position.set(0, 0.545, -0.28);
+    this.scratchDummy.updateMatrix();
+    const diyaGeo = new THREE.CylinderGeometry(0.045, 0.025, 0.03, 7);
+    bushParts.push(this.createColoredPart(diyaGeo, 0xb85032, this.scratchDummy.matrix));
+    diyaGeo.dispose();
+
+    this.scratchDummy.position.set(0, 0.95, 0);
+    this.scratchDummy.updateMatrix();
+    const soilGeo = new THREE.BoxGeometry(0.44, 0.05, 0.44);
+    bushParts.push(this.createColoredPart(soilGeo, 0x4a2b1a, this.scratchDummy.matrix));
+    soilGeo.dispose();
+
+    const stemGeo = new THREE.CylinderGeometry(0.012, 0.018, 0.24, 5);
+    for (let s = 0; s < 5; s++) {
+      const ang = (s / 5) * Math.PI * 2 + 0.3;
+      this.scratchDummy.position.set(Math.cos(ang) * 0.05, 1.07, Math.sin(ang) * 0.05);
+      this.scratchDummy.rotation.set(Math.sin(ang) * 0.25, 0, -Math.cos(ang) * 0.25);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      bushParts.push(this.createColoredPart(stemGeo, 0x5c4228, this.scratchDummy.matrix));
+    }
+    stemGeo.dispose();
+
+    const leafColors = [0x3d7a32, 0x4e8f3b, 0x62a344];
     const leafClusterOffsets: [number, number, number, number][] = [
       [0, 1.24, 0, 0.13],
       [-0.1, 1.15, 0.06, 0.11],
@@ -2036,15 +2238,26 @@ export class OrchardScene {
       [0, 1.32, 0.01, 0.08]
     ];
     leafClusterOffsets.forEach(([lx, ly, lz, rad], idx) => {
-      const sprig = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(rad, 0),
-        leafMats[idx % leafMats.length]
+      const g = new THREE.DodecahedronGeometry(rad, 0);
+      this.scratchDummy.position.set(lx, ly, lz);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1.1, 0.88, 1.1);
+      this.scratchDummy.updateMatrix();
+      bushParts.push(
+        this.createColoredPart(g, leafColors[idx % leafColors.length], this.scratchDummy.matrix)
       );
-      sprig.position.set(lx, ly, lz);
-      sprig.scale.set(1.1, 0.88, 1.1);
-      sprig.castShadow = true;
-      tulsi.add(sprig);
+      g.dispose();
     });
+
+    const mergedBush = this.mergeBakedGeometries(bushParts);
+    if (mergedBush) {
+      const bushMesh = new THREE.Mesh(
+        mergedBush,
+        new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })
+      );
+      bushMesh.castShadow = true;
+      tulsi.add(bushMesh);
+    }
 
     this.scene.add(tulsi);
     this.boxColliders.push({ minX: -7.32, maxX: -6.28, minZ: 14.68, maxZ: 15.72 });
@@ -2158,14 +2371,12 @@ export class OrchardScene {
   }
 
   private buildInteriorLateriteBoulders(): void {
-    const jambhaMatA = new THREE.MeshStandardMaterial({
+    const jambhaMatA = new THREE.MeshLambertMaterial({
       color: 0x7d3423,
-      roughness: 0.94,
       flatShading: true
     });
-    const jambhaMatB = new THREE.MeshStandardMaterial({
+    const jambhaMatB = new THREE.MeshLambertMaterial({
       color: 0x662b1e,
-      roughness: 0.95,
       flatShading: true
     });
 
@@ -2184,35 +2395,50 @@ export class OrchardScene {
       [24.3, 20.1]
     ];
 
+    const geosA: THREE.BufferGeometry[] = [];
+    const geosB: THREE.BufferGeometry[] = [];
+
     clusterCoords.forEach(([cx, cz], idx) => {
       const baseY = this.getTerrainHeight(cx, cz);
       this.interiorBoulderSpots.push(new THREE.Vector3(cx, baseY, cz));
-
-      const cluster = new THREE.Group();
-      cluster.position.set(cx, baseY, cz);
 
       const stoneCount = 2 + (idx % 3); // 2..4 stones per cluster
       for (let s = 0; s < stoneCount; s++) {
         const rad = s === 0 ? 0.34 + (idx % 2) * 0.08 : 0.18 + ((idx + s) % 3) * 0.06;
         const ang = (s / stoneCount) * Math.PI * 2 + idx * 0.9;
         const dist = s === 0 ? 0 : 0.32 + s * 0.08;
-        const sx = Math.cos(ang) * dist;
-        const sz = Math.sin(ang) * dist;
-        const stone = new THREE.Mesh(
+        const sx = cx + Math.cos(ang) * dist;
+        const sz = cz + Math.sin(ang) * dist;
+        this.scratchDummy.position.set(sx, baseY + rad * 0.35 - 0.06, sz);
+        this.scratchDummy.scale.set(1.25, 0.7, 1.05);
+        this.scratchDummy.rotation.set(idx * 0.5 + s, ang, s * 0.4);
+        this.scratchDummy.updateMatrix();
+        const baked = this.bakeStaticPart(
           new THREE.DodecahedronGeometry(rad, 0),
-          (idx + s) % 2 === 0 ? jambhaMatA : jambhaMatB
+          this.scratchDummy.matrix,
+          false
         );
-        stone.position.set(sx, rad * 0.35 - 0.06, sz);
-        stone.scale.set(1.25, 0.7, 1.05);
-        stone.rotation.set(idx * 0.5 + s, ang, s * 0.4);
-        stone.castShadow = true;
-        stone.receiveShadow = true;
-        cluster.add(stone);
+        if ((idx + s) % 2 === 0) geosA.push(baked);
+        else geosB.push(baked);
       }
 
-      this.scene.add(cluster);
       this.circleColliders.push({ x: cx, z: cz, radius: 0.62 });
     });
+
+    const mergedA = this.mergeBakedGeometries(geosA);
+    if (mergedA) {
+      const m = new THREE.Mesh(mergedA, jambhaMatA);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.scene.add(m);
+    }
+    const mergedB = this.mergeBakedGeometries(geosB);
+    if (mergedB) {
+      const m = new THREE.Mesh(mergedB, jambhaMatB);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.scene.add(m);
+    }
   }
 
   private buildTrees(): void {
@@ -2236,19 +2462,26 @@ export class OrchardScene {
     ];
 
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6f4d36, roughness: 0.9 });
-    const leafMats = [
-      new THREE.MeshStandardMaterial({ color: 0x3d6e33, roughness: 0.84, flatShading: true }),
-      new THREE.MeshStandardMaterial({ color: 0x4e8739, roughness: 0.82, flatShading: true }),
-      new THREE.MeshStandardMaterial({ color: 0x659b3e, roughness: 0.8, flatShading: true })
-    ];
-    const stainMat = new THREE.MeshStandardMaterial({
+    const canopyFoliageMat = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      flatShading: true
+    });
+    const leafColorHexes = [0x3d6e33, 0x4e8739, 0x659b3e];
+    const stainMat = new THREE.MeshLambertMaterial({
       map: this.createFeatheredLeafStainTexture(),
       transparent: true,
-      depthWrite: false,
-      roughness: 0.95
+      depthWrite: false
     });
     const sharedStainGeo = new THREE.PlaneGeometry(7.2, 7.2);
     const sharedRootGeo = new THREE.ConeGeometry(0.16, 0.72, 5);
+    const trunkOcclProxyMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    const allStainGeos: THREE.BufferGeometry[] = [];
+    const allRootGeos: THREE.BufferGeometry[] = [];
+    const allTrunkGeos: THREE.BufferGeometry[] = [];
+    const treeWorldMat = new THREE.Matrix4();
+    const localMat = new THREE.Matrix4();
+    const lookTarget = new THREE.Vector3();
 
     positions.forEach(([x, z], idx) => {
       const y = this.getTerrainHeight(x, z);
@@ -2256,46 +2489,69 @@ export class OrchardScene {
       const leanAngle = (((idx * 53) % 100) / 100 - 0.5) * 0.42; // ±12° (~0.21 rad)
       const leanDir = idx * 1.9;
 
-      const treeGroup = new THREE.Group();
-      treeGroup.position.set(x, y, z);
+      this.scratchDummy.position.set(x, y, z);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      treeWorldMat.copy(this.scratchDummy.matrix);
 
-      // Soft feathered irregular ground stain (no circular disc!)
-      const stain = new THREE.Mesh(sharedStainGeo, stainMat);
-      stain.rotation.x = -Math.PI / 2;
-      stain.rotation.z = idx * 0.8;
-      stain.position.y = 0.02;
-      stain.receiveShadow = true;
-      treeGroup.add(stain);
+      // Soft feathered irregular ground stain (merged into 1 draw call across all 16 trees)
+      this.scratchDummy.position.set(0, 0.02, 0);
+      this.scratchDummy.rotation.set(-Math.PI / 2, 0, idx * 0.8, 'XYZ');
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      localMat.multiplyMatrices(treeWorldMat, this.scratchDummy.matrix);
+      allStainGeos.push(this.bakeStaticPart(sharedStainGeo.clone(), localMat, true));
 
-      // Exposed knobby roots around trunk base
+      // Exposed knobby roots around trunk base (merged, no castShadow)
       for (let r = 0; r < 4; r++) {
         const ra = (r / 4) * Math.PI * 2 + idx * 0.6;
-        const root = new THREE.Mesh(sharedRootGeo, trunkMat);
-        root.position.set(Math.cos(ra) * 0.34, 0.14, Math.sin(ra) * 0.34);
-        root.rotation.z = -Math.cos(ra) * 0.95;
-        root.rotation.x = Math.sin(ra) * 0.95;
-        root.castShadow = true;
-        treeGroup.add(root);
+        this.scratchDummy.position.set(Math.cos(ra) * 0.34, 0.14, Math.sin(ra) * 0.34);
+        this.scratchDummy.rotation.set(Math.sin(ra) * 0.95, 0, -Math.cos(ra) * 0.95);
+        this.scratchDummy.scale.set(1, 1, 1);
+        this.scratchDummy.updateMatrix();
+        localMat.multiplyMatrices(treeWorldMat, this.scratchDummy.matrix);
+        allRootGeos.push(this.bakeStaticPart(sharedRootGeo.clone(), localMat, false));
       }
 
-      // Crooked leaning trunk
+      // Crooked leaning trunk (merged visually; lightweight proxy kept in occluders)
       const leanX = Math.cos(leanDir) * Math.sin(leanAngle);
       const leanZ = Math.sin(leanDir) * Math.sin(leanAngle);
       const trunkH = 1.65 * heightScale;
 
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.4, trunkH, 7), trunkMat);
-      trunk.position.set(leanX * 0.5, trunkH * 0.5, leanZ * 0.5);
-      trunk.rotation.set(leanZ, 0, -leanX);
-      trunk.castShadow = true;
-      trunk.receiveShadow = true;
-      treeGroup.add(trunk);
-      this.occluders.push(trunk);
+      const trunkGeo = new THREE.CylinderGeometry(0.26, 0.4, trunkH, 7);
+      this.scratchDummy.position.set(leanX * 0.5, trunkH * 0.5, leanZ * 0.5);
+      this.scratchDummy.rotation.set(leanZ, 0, -leanX);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      localMat.multiplyMatrices(treeWorldMat, this.scratchDummy.matrix);
+      allTrunkGeos.push(this.bakeStaticPart(trunkGeo.clone(), localMat, false));
+
+      const trunkProxy = new THREE.Mesh(trunkGeo, trunkOcclProxyMat);
+      trunkProxy.position.set(x + leanX * 0.5, y + trunkH * 0.5, z + leanZ * 0.5);
+      trunkProxy.rotation.set(leanZ, 0, -leanX);
+      trunkProxy.matrixAutoUpdate = false;
+      trunkProxy.updateMatrix();
+      trunkProxy.matrixWorld.copy(trunkProxy.matrix);
+      this.occluders.push(trunkProxy);
+      this.occluderEntries.push({
+        mesh: trunkProxy,
+        x: trunkProxy.position.x,
+        z: trunkProxy.position.z,
+        radius: Math.max(0.65, trunkH * 0.6)
+      });
+
+      const treeGroup = new THREE.Group();
+      treeGroup.position.set(x, y, z);
 
       const canopyGroup = new THREE.Group();
       canopyGroup.position.set(leanX * trunkH, trunkH * 0.92, leanZ * trunkH);
       treeGroup.add(canopyGroup);
 
-      // Forked spreading branches + 5-6 overlapping faceted foliage clusters
+      // Forked spreading branches + 5-6 overlapping faceted foliage clusters (merged per tree canopy)
+      const branchGeos: THREE.BufferGeometry[] = [];
+      const foliageParts: THREE.BufferGeometry[] = [];
+
       const branchCount = 4 + (idx % 2);
       for (let b = 0; b < branchCount; b++) {
         const ang = (b / branchCount) * Math.PI * 2 + idx * 0.75 + (b % 2) * 0.25;
@@ -2304,44 +2560,87 @@ export class OrchardScene {
         const bz = Math.sin(ang) * dist;
         const by = (0.9 + (b % 2) * 0.42) * heightScale;
 
-        const branch = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.09, 0.19, dist * 1.35, 6),
-          trunkMat
+        this.scratchDummy.position.set(bx * 0.5, by * 0.5, bz * 0.5);
+        this.scratchDummy.scale.set(1, 1, 1);
+        lookTarget.set(bx, by + 0.45, bz);
+        this.scratchDummy.lookAt(lookTarget);
+        this.scratchDummy.rotateX(Math.PI / 2);
+        this.scratchDummy.updateMatrix();
+        branchGeos.push(
+          this.bakeStaticPart(
+            new THREE.CylinderGeometry(0.09, 0.19, dist * 1.35, 6),
+            this.scratchDummy.matrix,
+            false
+          )
         );
-        branch.position.set(bx * 0.5, by * 0.5, bz * 0.5);
-        branch.lookAt(new THREE.Vector3(bx, by + 0.45, bz));
-        branch.rotateX(Math.PI / 2);
-        branch.castShadow = true;
-        canopyGroup.add(branch);
 
         const puffRadius = (1.32 + ((idx + b) % 3) * 0.24) * Math.pow(heightScale, 0.35);
-        const puff = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(puffRadius, 0),
-          leafMats[(idx + b) % leafMats.length]
+        const puffGeo = new THREE.DodecahedronGeometry(puffRadius, 0);
+        this.scratchDummy.position.set(bx * 1.04, by + 0.55, bz * 1.04);
+        this.scratchDummy.scale.set(1.22, 0.72, 1.12);
+        this.scratchDummy.rotation.set(b * 0.3, ang, 0.2);
+        this.scratchDummy.updateMatrix();
+        foliageParts.push(
+          this.createColoredPart(
+            puffGeo,
+            leafColorHexes[(idx + b) % leafColorHexes.length],
+            this.scratchDummy.matrix
+          )
         );
-        puff.position.set(bx * 1.04, by + 0.55, bz * 1.04);
-        puff.scale.set(1.22, 0.72, 1.12);
-        puff.rotation.set(b * 0.3, ang, 0.2);
-        puff.castShadow = true;
-        puff.receiveShadow = true;
-        puff.userData.treeId = idx;
-        canopyGroup.add(puff);
-        this.treeCanopyTargets.push(puff);
+        puffGeo.dispose();
       }
 
       // Upper asymmetric crown clusters
       for (let c = 0; c < 2; c++) {
-        const crown = new THREE.Mesh(
-          new THREE.DodecahedronGeometry((1.65 - c * 0.25) * Math.pow(heightScale, 0.35), 0),
-          leafMats[(idx + c + 1) % leafMats.length]
+        const crownGeo = new THREE.DodecahedronGeometry(
+          (1.65 - c * 0.25) * Math.pow(heightScale, 0.35),
+          0
         );
-        crown.position.set((c - 0.5) * 0.65, (1.65 + c * 0.45) * heightScale, (0.5 - c) * 0.5);
-        crown.scale.set(1.26, 0.74, 1.18);
-        crown.castShadow = true;
-        crown.receiveShadow = true;
-        crown.userData.treeId = idx;
-        canopyGroup.add(crown);
-        this.treeCanopyTargets.push(crown);
+        this.scratchDummy.position.set(
+          (c - 0.5) * 0.65,
+          (1.65 + c * 0.45) * heightScale,
+          (0.5 - c) * 0.5
+        );
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1.26, 0.74, 1.18);
+        this.scratchDummy.updateMatrix();
+        foliageParts.push(
+          this.createColoredPart(
+            crownGeo,
+            leafColorHexes[(idx + c + 1) % leafColorHexes.length],
+            this.scratchDummy.matrix
+          )
+        );
+        crownGeo.dispose();
+      }
+
+      const mergedBranches = this.mergeBakedGeometries(branchGeos);
+      if (mergedBranches) {
+        const branchMesh = new THREE.Mesh(mergedBranches, trunkMat);
+        branchMesh.castShadow = true;
+        canopyGroup.add(branchMesh);
+      }
+
+      const canopyCenter = new THREE.Vector3(
+        x + leanX * trunkH,
+        y + trunkH + 1.4,
+        z + leanZ * trunkH
+      );
+
+      const mergedFoliage = this.mergeBakedGeometries(foliageParts);
+      if (mergedFoliage) {
+        const foliageMesh = new THREE.Mesh(mergedFoliage, canopyFoliageMat);
+        foliageMesh.castShadow = true;
+        foliageMesh.receiveShadow = true;
+        foliageMesh.userData.treeId = idx;
+        canopyGroup.add(foliageMesh);
+        this.treeCanopyTargets.push(foliageMesh);
+        this.treeCanopyEntries.push({
+          mesh: foliageMesh,
+          x: canopyCenter.x,
+          z: canopyCenter.z,
+          radius: 4.5
+        });
       }
 
       this.scene.add(treeGroup);
@@ -2353,12 +2652,38 @@ export class OrchardScene {
         canopyGroup,
         position: new THREE.Vector3(x, y, z),
         trunkRadius: 0.58,
-        canopyCenter: new THREE.Vector3(x + leanX * trunkH, y + trunkH + 1.4, z + leanZ * trunkH),
+        canopyCenter,
         canopyRadius: 3.4,
         shakeTimer: 0,
         shakesLeft: 2
       });
     });
+
+    sharedStainGeo.dispose();
+    sharedRootGeo.dispose();
+
+    const mergedStains = this.mergeBakedGeometries(allStainGeos);
+    if (mergedStains) {
+      const stainsMesh = new THREE.Mesh(mergedStains, stainMat);
+      stainsMesh.receiveShadow = false;
+      this.scene.add(stainsMesh);
+    }
+
+    const mergedRoots = this.mergeBakedGeometries(allRootGeos);
+    if (mergedRoots) {
+      const rootsMesh = new THREE.Mesh(mergedRoots, trunkMat);
+      rootsMesh.castShadow = false;
+      rootsMesh.receiveShadow = true;
+      this.scene.add(rootsMesh);
+    }
+
+    const mergedTrunks = this.mergeBakedGeometries(allTrunkGeos);
+    if (mergedTrunks) {
+      const trunksMesh = new THREE.Mesh(mergedTrunks, trunkMat);
+      trunksMesh.castShadow = true;
+      trunksMesh.receiveShadow = true;
+      this.scene.add(trunksMesh);
+    }
   }
 
   /**
@@ -2412,15 +2737,16 @@ export class OrchardScene {
     // 520 scattered low-poly dry cashew leaves clustered beneath canopies
     const leafGeo = new THREE.PlaneGeometry(0.24, 0.14);
     leafGeo.rotateX(-Math.PI / 2);
-    const leafMat = new THREE.MeshStandardMaterial({
+    const leafMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
-      roughness: 0.92,
       side: THREE.DoubleSide
     });
     const leavesPerTree = 32;
     const totalLeaves = this.trees.length * leavesPerTree;
+    this.totalLeafCount = totalLeaves;
     const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, totalLeaves);
-    leafInst.receiveShadow = true;
+    leafInst.receiveShadow = false;
+    this.leafInst = leafInst;
 
     const palette = [
       new THREE.Color(0xb5863a), // ochre
@@ -2459,9 +2785,8 @@ export class OrchardScene {
 
     // Multi-blade grass tufts clustered organically along inner wall base, around rocks & tree roots
     const grassGeo = this.createGrassTuftGeometry();
-    const grassMat = new THREE.MeshStandardMaterial({
+    const grassMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
-      roughness: 0.9,
       side: THREE.DoubleSide
     });
 
@@ -2512,7 +2837,9 @@ export class OrchardScene {
       }
     }
 
+    this.totalGrassCount = grassSpots.length;
     const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassSpots.length);
+    this.grassInst = grassInst;
     const tuftColor = new THREE.Color();
 
     grassSpots.forEach(({ x: gx, z: gz }, i) => {
@@ -2543,7 +2870,7 @@ export class OrchardScene {
   private buildDustMotes(): void {
     const count = 160;
     const positions = new Float32Array(count * 3);
-    this.dustBaseY = new Float32Array(count);
+    const seeds = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
       let mx = 0;
@@ -2561,14 +2888,14 @@ export class OrchardScene {
         mz = 4 + Math.random() * 14;
       }
       positions[i * 3] = mx;
-      const y = 0.75 + Math.random() * 3.15; // 0.75..3.90m (strictly clamped 0.5..4.2m with bob)
-      positions[i * 3 + 1] = y;
-      this.dustBaseY[i] = y;
+      positions[i * 3 + 1] = 0.75 + Math.random() * 3.15;
       positions[i * 3 + 2] = mz;
+      seeds[i] = i;
     }
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
 
     const moteCanvas = document.createElement('canvas');
     moteCanvas.width = 32;
@@ -2592,6 +2919,23 @@ export class OrchardScene {
       blending: THREE.AdditiveBlending
     });
 
+    const uTime = this.dustTimeUniform;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nattribute float aSeed;\nuniform float uTime;'
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           transformed.x += sin(uTime * 0.4 + aSeed) * 0.18;
+           transformed.y = clamp(transformed.y + sin(uTime * 0.7 + aSeed * 1.3) * 0.22, 0.5, 4.2);`
+        );
+    };
+    mat.customProgramCacheKey = () => 'dust_motes_v1';
+
     this.dustMotes = new THREE.Points(geo, mat);
     this.scene.add(this.dustMotes);
   }
@@ -2600,6 +2944,7 @@ export class OrchardScene {
     const tree = this.trees[treeId];
     if (!tree) return null;
     tree.shakeTimer = 0.65;
+    this.requestShadowUpdate();
     return tree;
   }
 
@@ -2607,25 +2952,27 @@ export class OrchardScene {
     for (const tree of this.trees) {
       tree.shakesLeft = 2;
     }
+    this.requestShadowUpdate();
   }
 
   public update(dt: number, gameState: GameState): void {
     this.updateDaylight(gameState.dayProgress);
 
     const t = performance.now() * 0.001;
+    this.dustTimeUniform.value = t;
 
-    // Drift dust motes lazily, clamped strictly within y = 0.5m..4.2m
-    const posAttr = this.dustMotes.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < posAttr.count; i++) {
-      const px = posAttr.getX(i) + Math.sin(t * 0.4 + i) * 0.08 * dt;
-      const py = THREE.MathUtils.clamp(
-        this.dustBaseY[i] + Math.sin(t * 0.7 + i * 1.3) * 0.22,
-        0.5,
-        4.2
-      );
-      posAttr.setXY(i, px, py);
+    // Throttle sun shadow updates (~0.3s cadence when sun advances)
+    if (dt > 0) {
+      this.shadowThrottleTimer += dt;
+      if (
+        this.shadowThrottleTimer >= 0.3 &&
+        this.scratchSunDir.distanceToSquared(this.lastShadowSunDir) > 0.00001
+      ) {
+        this.shadowThrottleTimer = 0;
+        this.lastShadowSunDir.copy(this.scratchSunDir);
+        this.requestShadowUpdate();
+      }
     }
-    posAttr.needsUpdate = true;
 
     // Sway distant coconut palms & animate Arabian Sea shimmer
     for (const palm of this.palmSways) {
@@ -2636,28 +2983,38 @@ export class OrchardScene {
     this.seaTex.offset.y = Math.sin(t * 0.25) * 0.03;
 
     // Tree wobble animation
+    let anyTreeShaking = false;
     for (const tree of this.trees) {
       if (tree.shakeTimer > 0) {
+        anyTreeShaking = true;
         tree.shakeTimer = Math.max(0, tree.shakeTimer - dt);
         const damp = tree.shakeTimer / 0.65;
         const osc = Math.sin(tree.shakeTimer * 36) * 0.075 * damp;
         tree.canopyGroup.rotation.z = osc;
         tree.canopyGroup.rotation.x = Math.cos(tree.shakeTimer * 28) * 0.045 * damp;
-      } else {
+      } else if (tree.canopyGroup.rotation.z !== 0 || tree.canopyGroup.rotation.x !== 0) {
         tree.canopyGroup.rotation.z = 0;
         tree.canopyGroup.rotation.x = 0;
+        anyTreeShaking = true;
       }
+    }
+    if (anyTreeShaking) {
+      this.requestShadowUpdate();
     }
 
     this.scalePanGroup.rotation.z = Math.sin(t * 1.1) * 0.035;
 
     // Upper Terrace Gate swings open once unlocked
     const targetGateAngle = gameState.upperTerraceUnlocked ? -Math.PI * 0.48 : 0;
+    const prevGateY = this.terraceBarPivot.rotation.y;
     this.terraceBarPivot.rotation.y = THREE.MathUtils.lerp(
-      this.terraceBarPivot.rotation.y,
+      prevGateY,
       targetGateAngle,
       Math.min(1, dt * 5)
     );
+    if (Math.abs(this.terraceBarPivot.rotation.y - prevGateY) > 0.001) {
+      this.requestShadowUpdate();
+    }
 
     // Physical growing mound in Verandah Drop-Off Crate
     if (gameState.crateWetCount !== this.lastCrateVisualCount) {
@@ -2856,7 +3213,17 @@ export class OrchardScene {
 
     // Warm lantern glow illuminates verandah and Kanta scale toward sunset
     const lanternAmt = THREE.MathUtils.smoothstep(p, 0.65, 0.96);
-    this.verandahLanternLight.intensity = lanternAmt * 3.2;
-    this.scaleLanternLight.intensity = lanternAmt * 3.0;
+    const vIntensity = lanternAmt * 3.2;
+    const sIntensity = lanternAmt * 3.0;
+    this.verandahLanternLight.intensity = vIntensity;
+    this.scaleLanternLight.intensity = sIntensity;
+    const vVis = vIntensity > 0.001;
+    const sVis = sIntensity > 0.001;
+    if (this.verandahLanternLight.visible !== vVis) {
+      this.verandahLanternLight.visible = vVis;
+    }
+    if (this.scaleLanternLight.visible !== sVis) {
+      this.scaleLanternLight.visible = sVis;
+    }
   }
 }

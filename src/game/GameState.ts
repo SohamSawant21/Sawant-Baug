@@ -5,6 +5,7 @@ export type CashewColorType = 'yellow' | 'red';
 export type ContainerTier = 'none' | 'paintBucket' | 'wovenTopli' | 'jumboTopli';
 export type BucketTier = 'paint' | 'woven' | 'jumbo';
 export type BucketPlacementState = 'carried' | 'placed';
+export type GraphicsQuality = 'high' | 'balanced' | 'low';
 
 export type UpgradeId =
   | 'paint_bucket'
@@ -104,6 +105,7 @@ export const DRIED_PRICE_PER_KG = 180;
 export const DEMO_GOAL_RUPEES = 1500;
 
 const SAVE_STORAGE_KEY = 'konkan_kaju_save_v1';
+const QUALITY_STORAGE_KEY = 'sawant_baug_quality';
 
 interface SavedData {
   day: number;
@@ -177,9 +179,38 @@ export class GameState {
   public tutorialPickedCount = 0;
   public tutorialCompleted = false;
   public hasSavedGame = false;
+  public graphicsQuality: GraphicsQuality = 'balanced';
 
   constructor() {
+    this.loadQuality();
     this.load();
+  }
+
+  public loadQuality(): void {
+    try {
+      const q = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+      if (q === 'high' || q === 'balanced' || q === 'low') {
+        this.graphicsQuality = q;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  public cycleGraphicsQuality(): GraphicsQuality {
+    const next: GraphicsQuality =
+      this.graphicsQuality === 'balanced'
+        ? 'high'
+        : this.graphicsQuality === 'high'
+          ? 'low'
+          : 'balanced';
+    this.graphicsQuality = next;
+    try {
+      window.localStorage.setItem(QUALITY_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+    return next;
   }
 
   public hasUpgrade(id: UpgradeId): boolean {

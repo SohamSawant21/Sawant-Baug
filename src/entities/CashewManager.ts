@@ -44,7 +44,10 @@ export class CashewManager {
   private readonly orchard: OrchardScene;
 
   private readonly entities = new Map<number, CashewEntity>();
+  private readonly groundEntities: CashewEntity[] = [];
+  private readonly fallingIds = new Set<number>();
   private readonly raycastMeshes: THREE.Object3D[] = [];
+  private readonly nearbyRaycastTargets: THREE.Object3D[] = [];
   private readonly flyingCashews: FlyingCashew[] = [];
   private readonly particles: SplashParticle[] = [];
   private nextId = 1;
@@ -137,6 +140,22 @@ export class CashewManager {
 
   public getRaycastTargets(): THREE.Object3D[] {
     return this.raycastMeshes;
+  }
+
+  public getNearbyRaycastTargets(originX: number, originZ: number, maxDist: number): THREE.Object3D[] {
+    this.nearbyRaycastTargets.length = 0;
+    const r = maxDist + 0.75;
+    const rSq = r * r;
+    for (let i = 0; i < this.groundEntities.length; i++) {
+      const entity = this.groundEntities[i];
+      const pos = entity.group.position;
+      const dx = pos.x - originX;
+      const dz = pos.z - originZ;
+      if (dx * dx + dz * dz <= rSq) {
+        this.nearbyRaycastTargets.push(entity.bondaMesh, entity.nutMesh);
+      }
+    }
+    return this.nearbyRaycastTargets;
   }
 
   public getEntityById(id: number): CashewEntity | undefined {
@@ -234,7 +253,10 @@ export class CashewManager {
       this.scene.remove(entity.group);
     }
     this.entities.clear();
+    this.groundEntities.length = 0;
+    this.fallingIds.clear();
     this.raycastMeshes.length = 0;
+    this.nearbyRaycastTargets.length = 0;
     this.orchard.resetTreeShakes();
     this.spawnInitialOrchard();
   }
@@ -306,15 +328,16 @@ export class CashewManager {
     if (isRotten) {
       bondaMesh.scale.set(1.16, 0.72, 1.16);
     }
-    bondaMesh.castShadow = true;
-    bondaMesh.receiveShadow = true;
+    bondaMesh.castShadow = false;
+    bondaMesh.receiveShadow = false;
     bondaMesh.userData.hitPart = (isRotten ? 'rotten' : 'bonda') satisfies HitPart;
     bondaMesh.userData.cashewId = id;
     group.add(bondaMesh);
 
     const nutMesh = new THREE.Mesh(this.nutGeo, this.nutMat);
     nutMesh.position.set(0, isRotten ? -0.075 : -0.1, 0);
-    nutMesh.castShadow = true;
+    nutMesh.castShadow = false;
+    nutMesh.receiveShadow = false;
     nutMesh.userData.hitPart = 'nut' satisfies HitPart;
     nutMesh.userData.cashewId = id;
     group.add(nutMesh);
@@ -335,6 +358,7 @@ export class CashewManager {
 
     this.entities.set(id, entity);
     if (!isTreeHanging) {
+      this.groundEntities.push(entity);
       this.raycastMeshes.push(bondaMesh, nutMesh);
     }
     this.scene.add(group);
@@ -384,12 +408,14 @@ export class CashewManager {
       if (entity.isTreeHanging && entity.treeId === tree.id) {
         entity.isTreeHanging = false;
         entity.isFalling = true;
+        this.fallingIds.add(entity.id);
         entity.bouncesLeft = 2;
         entity.velocity.set(
           (Math.random() - 0.5) * 2.2,
           -0.6 - Math.random() * 1.2,
           (Math.random() - 0.5) * 2.2
         );
+        this.groundEntities.push(entity);
         this.raycastMeshes.push(entity.bondaMesh, entity.nutMesh);
         dropped++;
       }
@@ -408,6 +434,7 @@ export class CashewManager {
         sz
       );
       entity.isFalling = true;
+      this.fallingIds.add(entity.id);
       entity.bouncesLeft = 2;
       entity.velocity.set(
         Math.cos(angle) * (0.6 + Math.random() * 1.3),
@@ -429,6 +456,10 @@ export class CashewManager {
 
     this.scene.remove(entity.group);
     this.entities.delete(id);
+    this.fallingIds.delete(id);
+
+    const gIdx = this.groundEntities.indexOf(entity);
+    if (gIdx !== -1) this.groundEntities.splice(gIdx, 1);
 
     const bIdx = this.raycastMeshes.indexOf(entity.bondaMesh);
     if (bIdx !== -1) this.raycastMeshes.splice(bIdx, 1);
@@ -578,9 +609,13 @@ export class CashewManager {
   }
 
   public update(dt: number): void {
-    // Update falling / bouncing cashews
-    for (const entity of this.entities.values()) {
-      if (!entity.isFalling) continue;
+    // Update falling / bouncing cashews only
+    for (const id of this.fallingIds) {
+      const entity = this.entities.get(id);
+      if (!entity || !entity.isFalling) {
+        this.fallingIds.delete(id);
+        continue;
+      }
 
       entity.velocity.y -= 14.5 * dt;
       entity.group.position.addScaledVector(entity.velocity, dt);
@@ -617,6 +652,7 @@ export class CashewManager {
           entity.bouncesLeft -= 1;
         } else {
           entity.isFalling = false;
+          this.fallingIds.delete(id);
           entity.velocity.set(0, 0, 0);
           entity.group.rotation.x = Math.PI * 0.44 + (Math.random() - 0.5) * 0.35;
         }
