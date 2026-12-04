@@ -11,6 +11,14 @@ import {
 } from '../game/GameState';
 import { CrosshairContext } from '../player/FirstPersonController';
 
+const SUN_ICON_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
+
+const SPEAKER_ON_SVG = `<svg class="svg-sound-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+
+const SPEAKER_OFF_SVG = `<svg class="svg-sound-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
+
+const CHECK_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+
 export type ActiveModalType =
   | 'title'
   | 'pause'
@@ -82,6 +90,7 @@ export class HudManager {
   private kbBucketEl!: HTMLElement;
   private kbHookEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
+  private muteLabelEl!: HTMLElement;
   private pauseMuteBtnEl!: HTMLButtonElement;
   private pauseSkipTutBtnEl!: HTMLButtonElement;
 
@@ -96,6 +105,7 @@ export class HudManager {
   private shopBalanceEl!: HTMLElement;
   private shopListEl!: HTMLElement;
   private scaleModalEl!: HTMLElement;
+  private scaleTitleEl!: HTMLElement;
   private scaleDaySubtitleEl!: HTMLElement;
   private scaleTallyGridEl!: HTMLElement;
   private completeModalEl!: HTMLElement;
@@ -122,47 +132,47 @@ export class HudManager {
     this.root.innerHTML = `
       <!-- Loading Splash -->
       <div class="loading-screen" id="loading-screen">
-        <h1 class="loading-title">SAWANT BAUG</h1>
-        <div class="loading-sub">Preparing Sawant Baug...</div>
+        <h1 class="loading-title">Sawant Baug</h1>
+        <div class="loading-sub">Preparing orchard…</div>
         <div class="loading-bar-track">
           <div class="loading-bar-fill" id="loading-bar-fill"></div>
         </div>
       </div>
 
-      <!-- Scenic Title Screen Overlay -->
+      <!-- Boxless Scenic Title Screen Overlay -->
       <div class="title-overlay visible" id="modal-title">
-        <div class="title-card">
+        <div class="title-content">
           <div class="title-kicker">Konkan Cashew Orchard</div>
-          <h1 class="title-brand">SAWANT BAUG</h1>
+          <h1 class="title-brand">Sawant Baug</h1>
           <p class="title-tagline">
-            Pick by hand. Craft a bamboo nail-stick. Restore the ancestral Konkan orchard.
+            Pick by hand, craft a bamboo nail-stick, and tend the sunlit Konkan orchard.
           </p>
           <div class="title-actions">
             <button class="primary-btn" id="btn-title-play">Play Game</button>
             <div class="title-sub-actions">
-              <button class="secondary-btn" id="btn-title-new" style="display:none">New Game</button>
-              <button class="secondary-btn" id="btn-title-howto">How to Play</button>
+              <button class="title-ghost-btn" id="btn-title-new" style="display:none">New Game</button>
+              <button class="title-link-btn" id="btn-title-howto">How to Play</button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Gameplay HUD -->
-      <div class="hud-panel hud-top-left gameplay-hud">
+      <!-- Weightless Floating Gameplay HUD -->
+      <div class="hud-top-left gameplay-hud">
         <div class="day-row">
-          <span class="day-label" id="hud-day-label">Day 1 · Morning</span>
+          <span class="day-label">${SUN_ICON_SVG}<span id="hud-day-label">Day 1 · Morning</span></span>
           <span class="balance-label" id="hud-balance">₹0</span>
         </div>
-        <div class="progress-track">
-          <div class="progress-fill" id="hud-day-progress" style="width:0%"></div>
+        <div class="hud-hairline-track">
+          <div class="hud-hairline-fill" id="hud-day-progress" style="width:0%"></div>
         </div>
         <div class="goal-wrap">
           <div class="goal-row" id="hud-goal-row">
-            <span id="hud-goal-label">Upper Terrace Gate</span>
+            <span id="hud-goal-label">Upper Terrace Goal</span>
             <span id="hud-goal-val">₹0 / ₹1,500</span>
           </div>
-          <div class="progress-track">
-            <div class="progress-fill goal-fill" id="hud-goal-fill" style="width:0%"></div>
+          <div class="hud-hairline-track">
+            <div class="hud-hairline-fill goal-fill" id="hud-goal-fill" style="width:0%"></div>
           </div>
         </div>
         <div class="verandah-summary" id="hud-verandah-summary">Crate: 0 wet</div>
@@ -170,9 +180,11 @@ export class HudManager {
 
       <div class="hud-top-right gameplay-hud">
         <div class="top-right-buttons">
-          <button class="icon-btn" id="hud-mute-btn" title="Toggle Sound (M)">Sound: On</button>
+          <button class="icon-btn" id="hud-mute-btn" title="Toggle Sound (M)">
+            ${SPEAKER_ON_SVG}${SPEAKER_OFF_SVG}<span id="hud-mute-label">Sound</span>
+          </button>
         </div>
-        <div class="hud-panel tutorial-panel" id="hud-tutorial-panel">
+        <div class="tutorial-panel" id="hud-tutorial-panel">
           <div class="tutorial-head">
             <span class="tutorial-title">Orchard Checklist</span>
             <button class="tutorial-skip" id="btn-skip-tutorial" title="Skip Tutorial">Skip ×</button>
@@ -196,13 +208,11 @@ export class HudManager {
       <div class="floating-toast gameplay-hud" id="hud-toast"></div>
       <div class="posture-pill gameplay-hud" id="hud-posture-pill">Crouching</div>
 
-      <div class="hud-panel hud-bottom-left gameplay-hud" id="hud-keybinds">
-        <div><kbd>WASD</kbd> Move · <kbd>C</kbd>/<kbd>Ctrl</kbd>/<kbd>Shift</kbd> Crouch<span id="hud-kb-bucket" style="display:none"> · <kbd>G</kbd> Place / Pick Bucket</span></div>
-        <div><kbd>LMB</kbd> Pick / Jab / Shake · <kbd>RMB</kbd>/<kbd>R</kbd>/<kbd>F</kbd> Flick</div>
-        <div><span id="hud-kb-hook" style="display:none"><kbd>Q</kbd> Flip Hook · </span><kbd>E</kbd> Interact · <kbd>B</kbd> Shop · <kbd>M</kbd> Mute · <kbd>Esc</kbd> Pause</div>
+      <div class="hud-bottom-left gameplay-hud" id="hud-keybinds">
+        <kbd>WASD</kbd> Move · <kbd>C</kbd> Crouch<span id="hud-kb-bucket" style="display:none"> · <kbd>G</kbd> Bucket</span><span id="hud-kb-hook" style="display:none"> · <kbd>Q</kbd> Hook</span> · <kbd>LMB</kbd> Pick/Jab · <kbd>RMB</kbd> Flick · <kbd>E</kbd> Use · <kbd>B</kbd> Shop · <kbd>M</kbd> Mute · <kbd>Esc</kbd> Pause
       </div>
 
-      <div class="hud-panel hud-bottom-right gameplay-hud">
+      <div class="hud-bottom-right gameplay-hud">
         <div class="tool-header" id="hud-tool-header" style="display:none">
           <span class="tool-badge" id="hud-tool-badge">Bare Hands</span>
           <span class="clog-badge" id="hud-clog-badge" style="display:none">CLOGGED [RMB/R]</span>
@@ -219,13 +229,13 @@ export class HudManager {
             </span>
             <span id="hud-basket-count">0 / 5</span>
           </div>
-          <div class="progress-track">
-            <div class="progress-fill basket-fill" id="hud-basket-fill" style="width:0%"></div>
+          <div class="basket-track">
+            <div class="basket-fill" id="hud-basket-fill" style="width:0%"></div>
           </div>
         </div>
       </div>
 
-      <div class="hud-panel debug-panel" id="hud-debug-panel">
+      <div class="debug-panel" id="hud-debug-panel">
         <div class="debug-title">Playtest Tools (Shift+P)</div>
         <button class="debug-btn" id="dbg-add-money">+ ₹500 Grant</button>
         <button class="debug-btn" id="dbg-sunset">Skip to Sunset</button>
@@ -235,11 +245,11 @@ export class HudManager {
 
       <!-- Pause Modal (Esc) -->
       <div class="modal-backdrop" id="modal-pause">
-        <div class="modal-card" style="max-width:400px">
+        <div class="modal-card" style="max-width:380px">
           <div class="modal-header">
             <div>
-              <h2 class="modal-title">Paused — Sawant Baug</h2>
-              <p class="modal-subtitle">Click Resume to lock cursor and continue harvesting.</p>
+              <h2 class="modal-title">Sawant Baug</h2>
+              <p class="modal-subtitle">Paused — select Resume to return to the orchard.</p>
             </div>
           </div>
           <div class="pause-menu-buttons">
@@ -255,32 +265,32 @@ export class HudManager {
 
       <!-- How to Play Modal -->
       <div class="modal-backdrop" id="modal-howto">
-        <div class="modal-card" style="max-width:560px">
+        <div class="modal-card" style="max-width:540px">
           <div class="modal-header">
             <div>
-              <h2 class="modal-title">How to Play — Sawant Baug</h2>
-              <p class="modal-subtitle">Master the Konkan cashew harvest from bare hands to orchard flow.</p>
+              <h2 class="modal-title">How to Play</h2>
+              <p class="modal-subtitle">From bare hands to a thriving Konkan cashew harvest.</p>
             </div>
           </div>
           <div class="how-to-grid">
             <div class="how-to-card">
-              <h4>1. Pick 5 by Hand (Day 1)</h4>
-              <p>Press <strong>C</strong>, <strong>Ctrl</strong>, or <strong>Shift</strong> to crouch and pick ripe cashews by hand (<strong>LMB</strong>, max 5). Dump handfuls at the Verandah Crate (<strong>E</strong>) and sell at the Gate Scale (<strong>E</strong>).</p>
+              <h4>1. Pick 5 by Hand</h4>
+              <p>Press <strong>C</strong>, <strong>Ctrl</strong>, or <strong>Shift</strong> to crouch and pick ripe cashews (<strong>LMB</strong>, max 5). Dump at the Verandah Crate (<strong>E</strong>) and sell at the Gate Scale (<strong>E</strong>).</p>
             </div>
             <div class="how-to-card">
-              <h4>2. Unlock Placeable Bucket</h4>
-              <p>Buy the <strong>Paint Bucket (₹110)</strong> at the Workbench (<strong>E</strong>/<strong>B</strong>) to carry 15 cashews. Press <strong>G</strong> to set it under a tree, crouch to toss cashews in, and pick it up with <strong>E</strong> or <strong>G</strong>.</p>
+              <h4>2. Placeable Bucket</h4>
+              <p>Buy the <strong>Paint Bucket (₹110)</strong> at the Workbench (<strong>E</strong>/<strong>B</strong>) to carry 15 cashews. Set it under a tree with <strong>G</strong>, crouch to toss nuts in, and pick up with <strong>E</strong> or <strong>G</strong>.</p>
             </div>
             <div class="how-to-card">
-              <h4>3. Unlock Bamboo Nail-Stick</h4>
+              <h4>3. Bamboo Nail-Stick</h4>
               <p>Buy the <strong>Bamboo Pole + Nail (₹220)</strong> to stand tall and skewer soft <em>bondas</em> (<strong>LMB</strong>). Avoid hard nuts and rotten fruit; flick stacks into your bucket with <strong>RMB</strong>, <strong>R</strong>, or <strong>F</strong>.</p>
             </div>
             <div class="how-to-card">
-              <h4>4. Dry &amp; Weigh at Kanta</h4>
-              <p>Sun-drying cashews on the Angan Mat (25s) boosts their value 2.25× (₹180/kg). Weigh &amp; sell anytime at the Gate Scale (<strong>E</strong>) to reach ₹1,500!</p>
+              <h4>4. Sun-Dry &amp; Weigh</h4>
+              <p>Drying nuts on the Angan Mat (25s) boosts value 2.25× (₹180/kg). Weigh &amp; sell anytime at the Gate Scale (<strong>E</strong>) to reach ₹1,500.</p>
             </div>
           </div>
-          <div style="display:flex; justify-content:flex-end;">
+          <div class="modal-footer">
             <button class="primary-btn" id="btn-howto-close">Got It</button>
           </div>
         </div>
@@ -288,18 +298,17 @@ export class HudManager {
 
       <!-- Workbench Upgrade Shop Modal -->
       <div class="modal-backdrop" id="modal-shop">
-        <div class="modal-card">
+        <div class="modal-card shop-card">
           <div class="modal-header">
             <div>
               <h2 class="modal-title">Verandah Workbench</h2>
-              <p class="modal-subtitle">Upgrade tools, basket capacity, and sun-drying gear.</p>
+              <p class="modal-subtitle">Tools, woven containers, and sun-drying gear.</p>
             </div>
-            <div style="text-align:right">
-              <div class="balance-label" id="shop-balance">₹0</div>
-            </div>
+            <div class="shop-balance" id="shop-balance">₹0</div>
           </div>
           <div class="shop-list" id="shop-list"></div>
-          <div style="display:flex; justify-content:flex-end; margin-top:18px;">
+          <div class="modal-footer">
+            <span class="modal-esc-hint">Esc to close</span>
             <button class="primary-btn" id="btn-close-shop">Back to Orchard</button>
           </div>
         </div>
@@ -307,15 +316,15 @@ export class HudManager {
 
       <!-- Evening Weighing Scale (Kanta) Modal -->
       <div class="modal-backdrop" id="modal-scale">
-        <div class="modal-card" style="max-width:480px">
+        <div class="modal-card" style="max-width:460px">
           <div class="modal-header">
             <div>
-              <h2 class="modal-title">Evening Weighing Scale (Kanta)</h2>
-              <p class="modal-subtitle" id="scale-day-subtitle">Day 1 Harvest Settlement</p>
+              <h2 class="modal-title" id="scale-title">Evening Weighing · Day 1</h2>
+              <p class="modal-subtitle" id="scale-day-subtitle">10 cashews = 1 kg · Village Kanta Ledger</p>
             </div>
           </div>
           <div class="tally-grid" id="scale-tally-grid"></div>
-          <div style="display:flex; justify-content:flex-end;">
+          <div class="modal-footer">
             <button class="primary-btn" id="btn-next-morning">Start Next Morning</button>
           </div>
         </div>
@@ -323,15 +332,15 @@ export class HudManager {
 
       <!-- Demo Complete Modal -->
       <div class="modal-backdrop" id="modal-complete">
-        <div class="modal-card" style="max-width:500px">
+        <div class="modal-card" style="max-width:480px">
           <div class="modal-header">
             <div>
               <h2 class="modal-title">Upper Terrace Unlocked</h2>
-              <p class="modal-subtitle">Ancestral Sawant Baug Restored! You cleared the path to the upper Konkan terrace.</p>
+              <p class="modal-subtitle">Ancestral Sawant Baug restored — the north terrace gate is open.</p>
             </div>
           </div>
           <div class="tally-grid" id="complete-stats-grid"></div>
-          <div style="display:flex; justify-content:flex-end; gap:10px;">
+          <div class="modal-footer">
             <button class="secondary-btn" id="btn-fresh-run">Start Fresh Run</button>
             <button class="primary-btn" id="btn-keep-endless">Keep Playing Endless</button>
           </div>
@@ -379,6 +388,7 @@ export class HudManager {
     this.kbBucketEl = document.getElementById('hud-kb-bucket')!;
     this.kbHookEl = document.getElementById('hud-kb-hook')!;
     this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
+    this.muteLabelEl = document.getElementById('hud-mute-label')!;
     this.pauseMuteBtnEl = document.getElementById('btn-pause-mute') as HTMLButtonElement;
     this.pauseSkipTutBtnEl = document.getElementById('btn-pause-skip-tutorial') as HTMLButtonElement;
 
@@ -389,6 +399,7 @@ export class HudManager {
     this.shopBalanceEl = document.getElementById('shop-balance')!;
     this.shopListEl = document.getElementById('shop-list')!;
     this.scaleModalEl = document.getElementById('modal-scale')!;
+    this.scaleTitleEl = document.getElementById('scale-title')!;
     this.scaleDaySubtitleEl = document.getElementById('scale-day-subtitle')!;
     this.scaleTallyGridEl = document.getElementById('scale-tally-grid')!;
     this.completeModalEl = document.getElementById('modal-complete')!;
@@ -522,7 +533,7 @@ export class HudManager {
     this.completeModalEl.classList.remove('visible');
 
     if (gameState.hasSavedGame) {
-      this.titlePrimaryBtnEl.textContent = `Continue (Day ${gameState.day} · ₹${gameState.balance})`;
+      this.titlePrimaryBtnEl.textContent = `Continue · Day ${gameState.day} (₹${gameState.balance.toLocaleString()})`;
       this.titleNewGameBtnEl.style.display = 'inline-block';
     } else {
       this.titlePrimaryBtnEl.textContent = 'Play Game';
@@ -613,7 +624,7 @@ export class HudManager {
   }
 
   public renderShop(gameState: GameState): void {
-    this.shopBalanceEl.textContent = `₹${gameState.balance}`;
+    this.shopBalanceEl.textContent = `₹${gameState.balance.toLocaleString()}`;
     this.shopListEl.innerHTML = '';
 
     for (const def of UPGRADES) {
@@ -626,31 +637,31 @@ export class HudManager {
       item.className = `shop-item ${owned ? 'owned' : reqMissing ? 'locked' : ''}`;
 
       const info = document.createElement('div');
-      const titleRow = document.createElement('div');
-      titleRow.className = 'shop-item-title-row';
+      info.className = 'shop-item-info';
 
-      const title = document.createElement('span');
+      const title = document.createElement('div');
       title.className = 'shop-item-title';
       title.textContent = def.name;
-      titleRow.appendChild(title);
-
-      if (reqMissing && reqDef) {
-        const reqBadge = document.createElement('span');
-        reqBadge.className = 'req-badge';
-        reqBadge.textContent = `Requires: ${reqDef.name}`;
-        titleRow.appendChild(reqBadge);
-      }
+      info.appendChild(title);
 
       const desc = document.createElement('div');
       desc.className = 'shop-item-desc';
       desc.textContent = def.description;
-      info.append(titleRow, desc);
+      info.appendChild(desc);
+
+      if (reqMissing && reqDef) {
+        const reqNote = document.createElement('div');
+        reqNote.className = 'shop-req-note';
+        reqNote.textContent = `Requires ${reqDef.name}`;
+        info.appendChild(reqNote);
+      }
+
       item.appendChild(info);
 
       if (owned) {
         const tag = document.createElement('span');
         tag.className = 'owned-tag';
-        tag.textContent = 'Owned';
+        tag.innerHTML = `${CHECK_ICON_SVG} Owned`;
         item.appendChild(tag);
       } else {
         const btn = document.createElement('button');
@@ -676,7 +687,8 @@ export class HudManager {
     this.pauseModalEl.classList.remove('visible');
     this.shopModalEl.classList.remove('visible');
     this.completeModalEl.classList.remove('visible');
-    this.scaleDaySubtitleEl.textContent = `Day ${summary.day} Harvest Settlement · ${CASHEWS_PER_KG} cashews = 1 kg`;
+    this.scaleTitleEl.textContent = `Evening Weighing · Day ${summary.day}`;
+    this.scaleDaySubtitleEl.textContent = `${CASHEWS_PER_KG} cashews = 1 kg · Village Kanta Ledger`;
 
     this.scaleTallyGridEl.innerHTML = `
       <span class="tally-label">Wet Cashews (₹${WET_PRICE_PER_KG}/kg)</span>
@@ -713,10 +725,10 @@ export class HudManager {
       const driedEl = document.getElementById('tally-dried');
       const kgEl = document.getElementById('tally-kg');
       const totalEl = document.getElementById('tally-total');
-      if (wetEl) wetEl.textContent = `${wetN} nuts (${wetKg} kg) · ₹${wetR}`;
-      if (driedEl) driedEl.textContent = `${driedN} nuts (${driedKg} kg) · ₹${driedR}`;
+      if (wetEl) wetEl.textContent = `${wetN} nuts (${wetKg} kg) · ₹${wetR.toLocaleString()}`;
+      if (driedEl) driedEl.textContent = `${driedN} nuts (${driedKg} kg) · ₹${driedR.toLocaleString()}`;
       if (kgEl) kgEl.textContent = `${totalKg} kg`;
-      if (totalEl) totalEl.textContent = `₹${totalR}`;
+      if (totalEl) totalEl.textContent = `₹${totalR.toLocaleString()}`;
 
       if (t < 1 && this.activeModal === 'scale') {
         requestAnimationFrame(animate);
@@ -786,7 +798,7 @@ export class HudManager {
     }
 
     this.dayLabelEl.textContent = `Day ${gameState.day} · ${gameState.timeOfDayLabel}`;
-    this.balanceEl.textContent = `₹${gameState.balance}`;
+    this.balanceEl.textContent = `₹${gameState.balance.toLocaleString()}`;
     this.dayProgressEl.style.width = `${(gameState.dayProgress * 100).toFixed(1)}%`;
 
     const goalPct = Math.min(100, (gameState.balance / DEMO_GOAL_RUPEES) * 100);
@@ -802,7 +814,7 @@ export class HudManager {
       this.goalRowEl.className = 'goal-row ready';
     } else {
       this.goalLabelEl.textContent = 'Upper Terrace Goal';
-      this.goalValEl.textContent = `₹${gameState.balance} / ₹${DEMO_GOAL_RUPEES.toLocaleString()}`;
+      this.goalValEl.textContent = `₹${gameState.balance.toLocaleString()} / ₹${DEMO_GOAL_RUPEES.toLocaleString()}`;
       this.goalRowEl.className = 'goal-row';
     }
 
@@ -888,16 +900,16 @@ export class HudManager {
     this.basketCountEl.className = isFull ? 'basket-full' : '';
     const pct = Math.min(100, (gameState.bucketCount / gameState.carryCapacity) * 100);
     this.basketFillEl.style.width = `${pct.toFixed(1)}%`;
-    this.basketFillEl.className = `progress-fill basket-fill ${isFull ? 'full' : ''}`;
+    this.basketFillEl.className = `basket-fill ${isFull ? 'full' : ''}`;
 
     this.kbBucketEl.style.display = gameState.hasBucket ? 'inline' : 'none';
     this.kbHookEl.style.display =
       gameState.hasBambooStick && gameState.hasBranchHook ? 'inline' : 'none';
     this.pauseSkipTutBtnEl.style.display = gameState.tutorialCompleted ? 'none' : 'block';
     this.keybindLegendEl.classList.toggle('faded', gameState.day > 1);
-    const muteText = gameState.isMuted ? 'Sound: Off' : 'Sound: On';
-    this.muteBtnEl.textContent = muteText;
-    this.pauseMuteBtnEl.textContent = muteText;
+    this.muteLabelEl.textContent = gameState.isMuted ? 'Muted' : 'Sound';
+    this.muteBtnEl.classList.toggle('is-muted', gameState.isMuted);
+    this.pauseMuteBtnEl.textContent = gameState.isMuted ? 'Sound: Off' : 'Sound: On';
   }
 
   private updateBucketWaypointMarker(gameState: GameState, camera: THREE.Camera): void {
@@ -992,7 +1004,11 @@ export class HudManager {
 
       const icon = document.createElement('span');
       icon.className = 'tutorial-icon';
-      icon.textContent = done ? '✓' : active ? '›' : '·';
+      if (done) {
+        icon.innerHTML = CHECK_ICON_SVG;
+      } else {
+        icon.textContent = active ? '›' : '·';
+      }
 
       const label = document.createElement('span');
       label.textContent = text;
