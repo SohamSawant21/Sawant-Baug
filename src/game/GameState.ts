@@ -116,6 +116,7 @@ interface SavedData {
   endlessMode: boolean;
   tutorialCompleted: boolean;
   tutorialStep: number;
+  isMuted?: boolean;
 }
 
 export interface SkeweredCashew {
@@ -602,7 +603,8 @@ export class GameState {
         upperTerraceUnlocked: this.upperTerraceUnlocked,
         endlessMode: this.endlessMode,
         tutorialCompleted: this.tutorialCompleted,
-        tutorialStep: this.tutorialStep
+        tutorialStep: this.tutorialStep,
+        isMuted: this.isMuted
       };
       window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
       this.hasSavedGame = true;
@@ -654,6 +656,9 @@ export class GameState {
       }
       if (typeof data.tutorialStep === 'number') {
         this.tutorialStep = data.tutorialStep;
+      }
+      if (typeof data.isMuted === 'boolean') {
+        this.isMuted = data.isMuted;
       }
       if (!this.tutorialCompleted) {
         if (this.hasBambooStick) {

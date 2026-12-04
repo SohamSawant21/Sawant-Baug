@@ -73,14 +73,21 @@ export class HudManager {
   private skewerRowEl!: HTMLElement;
   private skewerDotsEl!: HTMLElement;
   private skewerCountEl!: HTMLElement;
+  private basketLabelEl!: HTMLElement;
   private basketCountEl!: HTMLElement;
   private basketStatusEl!: HTMLElement;
   private basketFillEl!: HTMLElement;
   private bucketMarkerEl!: HTMLElement;
   private keybindLegendEl!: HTMLElement;
   private kbBucketEl!: HTMLElement;
+  private kbHookEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
   private pauseMuteBtnEl!: HTMLButtonElement;
+  private pauseSkipTutBtnEl!: HTMLButtonElement;
+
+  private readonly markerWorldTarget = new THREE.Vector3();
+  private readonly markerViewPt = new THREE.Vector3();
+  private readonly markerNdc = new THREE.Vector3();
 
   private debugPanelEl!: HTMLElement;
   private pauseModalEl!: HTMLElement;
@@ -192,7 +199,7 @@ export class HudManager {
       <div class="hud-panel hud-bottom-left gameplay-hud" id="hud-keybinds">
         <div><kbd>WASD</kbd> Move · <kbd>C</kbd>/<kbd>Ctrl</kbd>/<kbd>Shift</kbd> Crouch<span id="hud-kb-bucket" style="display:none"> · <kbd>G</kbd> Place / Pick Bucket</span></div>
         <div><kbd>LMB</kbd> Pick / Jab / Shake · <kbd>RMB</kbd>/<kbd>R</kbd>/<kbd>F</kbd> Flick</div>
-        <div><kbd>Q</kbd> Flip Hook · <kbd>E</kbd> Interact · <kbd>B</kbd> Shop</div>
+        <div><span id="hud-kb-hook" style="display:none"><kbd>Q</kbd> Flip Hook · </span><kbd>E</kbd> Interact · <kbd>B</kbd> Shop · <kbd>M</kbd> Mute · <kbd>Esc</kbd> Pause</div>
       </div>
 
       <div class="hud-panel hud-bottom-right gameplay-hud">
@@ -238,6 +245,7 @@ export class HudManager {
           <div class="pause-menu-buttons">
             <button class="primary-btn" id="btn-pause-resume">Resume</button>
             <button class="secondary-btn" id="btn-pause-howto">How to Play</button>
+            <button class="secondary-btn" id="btn-pause-skip-tutorial" style="display:none">Skip Tutorial</button>
             <button class="secondary-btn" id="btn-pause-mute">Sound: On</button>
             <button class="secondary-btn" id="btn-pause-fullscreen">Toggle Fullscreen</button>
             <button class="secondary-btn" id="btn-pause-title">Return to Title</button>
@@ -362,14 +370,17 @@ export class HudManager {
     this.skewerRowEl = document.getElementById('hud-skewer-row')!;
     this.skewerDotsEl = document.getElementById('hud-skewer-dots')!;
     this.skewerCountEl = document.getElementById('hud-skewer-count')!;
+    this.basketLabelEl = document.getElementById('hud-basket-label')!;
     this.basketCountEl = document.getElementById('hud-basket-count')!;
     this.basketStatusEl = document.getElementById('hud-basket-status')!;
     this.basketFillEl = document.getElementById('hud-basket-fill')!;
     this.bucketMarkerEl = document.getElementById('hud-bucket-marker')!;
     this.keybindLegendEl = document.getElementById('hud-keybinds')!;
     this.kbBucketEl = document.getElementById('hud-kb-bucket')!;
+    this.kbHookEl = document.getElementById('hud-kb-hook')!;
     this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
     this.pauseMuteBtnEl = document.getElementById('btn-pause-mute') as HTMLButtonElement;
+    this.pauseSkipTutBtnEl = document.getElementById('btn-pause-skip-tutorial') as HTMLButtonElement;
 
     this.debugPanelEl = document.getElementById('hud-debug-panel')!;
     this.pauseModalEl = document.getElementById('modal-pause')!;
@@ -404,6 +415,10 @@ export class HudManager {
     document.getElementById('btn-pause-howto')!.addEventListener('click', () => {
       this.openHowToPlay('pause');
     });
+    this.pauseSkipTutBtnEl.addEventListener('click', () => {
+      this.actions.onSkipTutorial();
+      this.pauseSkipTutBtnEl.style.display = 'none';
+    });
     this.pauseMuteBtnEl.addEventListener('click', () => {
       this.actions.onToggleMute();
     });
@@ -420,13 +435,18 @@ export class HudManager {
     });
 
     document.getElementById('btn-howto-close')!.addEventListener('click', () => {
-      this.howtoModalEl.classList.remove('visible');
-      if (this.howtoReturnTo === 'title') {
-        this.activeModal = 'title';
-        this.titleOverlayEl.classList.add('visible');
-      } else {
-        this.activeModal = 'pause';
-        this.pauseModalEl.classList.add('visible');
+      this.closeHowToPlay();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'Escape' || e.repeat) return;
+      if (this.activeModal === 'shop') {
+        e.preventDefault();
+        this.closeModals();
+        this.actions.onResumeGame();
+      } else if (this.activeModal === 'howto') {
+        e.preventDefault();
+        this.closeHowToPlay();
       }
     });
 
@@ -526,6 +546,17 @@ export class HudManager {
     this.pauseModalEl.classList.add('visible');
   }
 
+  private closeHowToPlay(): void {
+    this.howtoModalEl.classList.remove('visible');
+    if (this.howtoReturnTo === 'title') {
+      this.activeModal = 'title';
+      this.titleOverlayEl.classList.add('visible');
+    } else {
+      this.activeModal = 'pause';
+      this.pauseModalEl.classList.add('visible');
+    }
+  }
+
   private openHowToPlay(returnTo: 'title' | 'pause'): void {
     this.howtoReturnTo = returnTo;
     this.activeModal = 'howto';
@@ -548,7 +579,11 @@ export class HudManager {
 
   public showToast(msg: string, tone: 'normal' | 'warn' | 'good' = 'normal'): void {
     this.toastEl.textContent = msg;
-    this.toastEl.className = `floating-toast visible ${tone === 'normal' ? '' : tone}`;
+    this.toastEl.classList.remove('warn', 'good');
+    if (tone !== 'normal') {
+      this.toastEl.classList.add(tone);
+    }
+    this.toastEl.classList.add('visible');
     this.toastTimer = 1.6;
   }
 
@@ -819,7 +854,7 @@ export class HudManager {
     this.clogBadgeEl.style.display =
       gameState.hasBambooStick && gameState.isNailClogged ? 'inline' : 'none';
 
-    document.getElementById('hud-basket-label')!.textContent = gameState.bucketName;
+    this.basketLabelEl.textContent = gameState.bucketName;
 
     if (!gameState.hasBucket) {
       this.basketStatusEl.style.display = 'none';
@@ -856,6 +891,9 @@ export class HudManager {
     this.basketFillEl.className = `progress-fill basket-fill ${isFull ? 'full' : ''}`;
 
     this.kbBucketEl.style.display = gameState.hasBucket ? 'inline' : 'none';
+    this.kbHookEl.style.display =
+      gameState.hasBambooStick && gameState.hasBranchHook ? 'inline' : 'none';
+    this.pauseSkipTutBtnEl.style.display = gameState.tutorialCompleted ? 'none' : 'block';
     this.keybindLegendEl.classList.toggle('faded', gameState.day > 1);
     const muteText = gameState.isMuted ? 'Sound: Off' : 'Sound: On';
     this.muteBtnEl.textContent = muteText;
@@ -882,21 +920,22 @@ export class HudManager {
     const padX = 74;
     const padY = 56;
 
-    const worldTarget = gameState.placedBucketPos.clone().add(new THREE.Vector3(0, 0.72, 0));
-    const viewPt = worldTarget.clone().applyMatrix4(camera.matrixWorldInverse);
-    const ndc = worldTarget.clone().project(camera);
+    this.markerWorldTarget.copy(gameState.placedBucketPos);
+    this.markerWorldTarget.y += 0.72;
+    this.markerViewPt.copy(this.markerWorldTarget).applyMatrix4(camera.matrixWorldInverse);
+    this.markerNdc.copy(this.markerWorldTarget).project(camera);
 
-    let sx = (ndc.x * 0.5 + 0.5) * w;
-    let sy = (-ndc.y * 0.5 + 0.5) * h;
+    let sx = (this.markerNdc.x * 0.5 + 0.5) * w;
+    let sy = (-this.markerNdc.y * 0.5 + 0.5) * h;
 
-    const behind = viewPt.z >= 0;
+    const behind = this.markerViewPt.z >= 0;
     const outOfBounds = behind || sx < padX || sx > w - padX || sy < padY || sy > h - padY;
 
     let arrow = '';
     if (outOfBounds) {
       // Direction in camera space (+x right, +y up)
-      const dirX = viewPt.x;
-      const dirY = -viewPt.y;
+      const dirX = this.markerViewPt.x;
+      const dirY = -this.markerViewPt.y;
       const len = Math.hypot(dirX, dirY) || 1;
       const ux = dirX / len;
       const uy = dirY / len;

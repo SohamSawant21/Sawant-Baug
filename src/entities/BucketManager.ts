@@ -456,7 +456,9 @@ export class BucketManager {
   private bounceTimer = 0;
   private pourTimer = 0;
   private pourYaw = 0;
+  private restingYaw = 0;
   private ringPulseTimer = 0;
+  private hitTier: BucketTier | null = null;
 
   constructor(orchard: OrchardScene) {
     this.orchard = orchard;
@@ -464,13 +466,15 @@ export class BucketManager {
     this.placedGroup.visible = false;
     this.placedGroup.add(this.rig.root);
 
-    // Forgiving invisible raycast collider cylinder for picking up the placed bucket
+    // Tier-scaled invisible raycast collider cylinder for picking up the placed bucket
+    const hitGeo = new THREE.CylinderGeometry(1, 0.88, 1, 12);
+    hitGeo.translate(0, 0.5, 0);
     this.hitMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.36, 0.54, 12),
+      hitGeo,
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    this.hitMesh.position.y = 0.26;
     this.hitMesh.userData.interactable = 'bucket';
+    this.syncHitboxSize('paint');
     this.placedGroup.add(this.hitMesh);
 
     this.ringMat = new THREE.MeshBasicMaterial({
@@ -483,6 +487,13 @@ export class BucketManager {
     this.placedGroup.add(this.ringGroup);
 
     this.orchard.scene.add(this.placedGroup);
+  }
+
+  private syncHitboxSize(tier: BucketTier): void {
+    if (this.hitTier === tier) return;
+    this.hitTier = tier;
+    const spec = TIER_SPECS[tier];
+    this.hitMesh.scale.set(spec.rTop + 0.035, spec.height + 0.05, spec.rTop + 0.035);
   }
 
   public getRaycastTarget(): THREE.Object3D | null {
@@ -523,8 +534,10 @@ export class BucketManager {
 
     this.placedGroup.visible = true;
     this.placedGroup.position.copy(resolved);
-    this.rig.root.rotation.set(0, Math.atan2(fwdXZ.x, fwdXZ.z), 0);
+    this.restingYaw = Math.atan2(fwdXZ.x, fwdXZ.z);
+    this.rig.root.rotation.set(0, this.restingYaw, 0);
     this.rig.setHandleFold(0.15);
+    this.syncHitboxSize(gameState.bucketTier);
     this.dropAnimTimer = 0.18;
     this.builtRingKey = '';
     this.rebuildRadiusRing(gameState.bucketTier, resolved);
@@ -556,6 +569,7 @@ export class BucketManager {
     if (!isPlaced) return;
 
     this.placedGroup.position.copy(gameState.placedBucketPos);
+    this.syncHitboxSize(gameState.bucketTier);
     this.rig.syncCashewPile(gameState.bucketTier, gameState.bucketCount, gameState.bucketCashews);
 
     // Fold wire handle neatly down when placed on the ground
@@ -589,6 +603,7 @@ export class BucketManager {
       offsetY += t * 0.22;
     } else {
       this.rig.root.rotation.x = 0;
+      this.rig.root.rotation.y = this.restingYaw;
     }
 
     this.rig.root.position.y = offsetY;

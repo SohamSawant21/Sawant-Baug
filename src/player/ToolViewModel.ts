@@ -638,10 +638,32 @@ export class ToolViewModel {
     this.leftHandDumpTimer = 0.34;
   }
 
+  private viewModelToWorld(vmPos: THREE.Vector3, mainCamera: THREE.Camera): THREE.Vector3 {
+    if (mainCamera instanceof THREE.PerspectiveCamera) {
+      const vmTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+      const mainTan = Math.tan(THREE.MathUtils.degToRad(mainCamera.fov * 0.5));
+      const scale = mainTan / vmTan;
+      vmPos.x *= scale;
+      vmPos.y *= scale;
+    }
+    return vmPos.applyMatrix4(mainCamera.matrixWorld);
+  }
+
   public getTipWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
-    const pos = new THREE.Vector3(0.18, -0.12, -1.05);
-    pos.applyMatrix4(mainCamera.matrixWorld);
-    return pos;
+    this.root.updateMatrixWorld(true);
+    const tipZ = this.nailForkGroup.visible ? -0.86 : this.nailLongGroup.visible ? -0.83 : -0.72;
+    let pos: THREE.Vector3;
+    if (this.polePivot.visible && Math.abs(this.currentFlipAngle) <= Math.PI * 0.5) {
+      pos = new THREE.Vector3(0, 0, tipZ);
+      this.polePivot.localToWorld(pos);
+    } else {
+      pos = new THREE.Vector3(
+        this.root.position.x + 0.25,
+        this.root.position.y - 0.16,
+        this.root.position.z - 0.52 + tipZ
+      );
+    }
+    return this.viewModelToWorld(pos, mainCamera);
   }
 
   public getBasketWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
@@ -653,8 +675,7 @@ export class ToolViewModel {
     } else {
       pos = new THREE.Vector3(-0.26, -0.15, -0.5);
     }
-    pos.applyMatrix4(mainCamera.matrixWorld);
-    return pos;
+    return this.viewModelToWorld(pos, mainCamera);
   }
 
   public getLeftHandWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
@@ -666,8 +687,7 @@ export class ToolViewModel {
     } else {
       pos = new THREE.Vector3(-0.2, -0.13, -0.48);
     }
-    pos.applyMatrix4(mainCamera.matrixWorld);
-    return pos;
+    return this.viewModelToWorld(pos, mainCamera);
   }
 
   public update(dt: number, moveSpeed: number, gameState: GameState): void {

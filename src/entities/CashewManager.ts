@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CashewColorType } from '../game/GameState';
+import { CashewColorType, GameState } from '../game/GameState';
 import { CashewTree, OrchardScene } from '../world/OrchardScene';
 
 export type HitPart = 'bonda' | 'rotten' | 'nut';
@@ -217,12 +217,19 @@ export class CashewManager {
     }
   }
 
-  public respawnAll(): void {
+  public respawnAll(gameState?: GameState): void {
     this.highlightedId = null;
     for (const f of this.flyingCashews) {
       this.scene.remove(f.mesh);
     }
     this.flyingCashews.length = 0;
+    for (const p of this.particles) {
+      this.scene.remove(p.mesh);
+    }
+    this.particles.length = 0;
+    if (gameState) {
+      gameState.pendingBucketCount = 0;
+    }
     for (const entity of this.entities.values()) {
       this.scene.remove(entity.group);
     }
@@ -327,7 +334,9 @@ export class CashewManager {
     };
 
     this.entities.set(id, entity);
-    this.raycastMeshes.push(bondaMesh, nutMesh);
+    if (!isTreeHanging) {
+      this.raycastMeshes.push(bondaMesh, nutMesh);
+    }
     this.scene.add(group);
     return entity;
   }
@@ -335,9 +344,9 @@ export class CashewManager {
   private spawnGroundCashew(x: number, z: number, isRotten: boolean, treeId: number): void {
     const colorType: CashewColorType = Math.random() < 0.52 ? 'yellow' : 'red';
     const entity = this.createCashewEntity(colorType, isRotten, treeId, false);
-    const y = this.orchard.getTerrainHeight(x, z);
+    const clear = this.orchard.resolveClearGroundPosition(x, z, 0.22);
 
-    entity.group.position.set(x, y + 0.085, z);
+    entity.group.position.set(clear.x, clear.y + 0.085, clear.z);
     entity.group.rotation.set(
       Math.PI * 0.42 + (Math.random() - 0.5) * 0.45,
       Math.random() * Math.PI * 2,
@@ -381,6 +390,7 @@ export class CashewManager {
           -0.6 - Math.random() * 1.2,
           (Math.random() - 0.5) * 2.2
         );
+        this.raycastMeshes.push(entity.bondaMesh, entity.nutMesh);
         dropped++;
       }
     }
@@ -390,10 +400,12 @@ export class CashewManager {
       const entity = this.createCashewEntity(colorType, false, tree.id, false);
       const angle = Math.random() * Math.PI * 2;
       const dist = 0.8 + Math.random() * 2.3;
+      const sx = THREE.MathUtils.clamp(tree.canopyCenter.x + Math.cos(angle) * dist, -24.6, 24.6);
+      const sz = THREE.MathUtils.clamp(tree.canopyCenter.z + Math.sin(angle) * dist, -25.3, 20.2);
       entity.group.position.set(
-        tree.canopyCenter.x + Math.cos(angle) * dist,
+        sx,
         tree.position.y + 2.6 + Math.random() * 0.9,
-        tree.canopyCenter.z + Math.sin(angle) * dist
+        sz
       );
       entity.isFalling = true;
       entity.bouncesLeft = 2;
@@ -572,13 +584,32 @@ export class CashewManager {
 
       entity.velocity.y -= 14.5 * dt;
       entity.group.position.addScaledVector(entity.velocity, dt);
+      if (entity.group.position.x < -24.6) {
+        entity.group.position.x = -24.6;
+        entity.velocity.x = Math.abs(entity.velocity.x) * 0.5;
+      } else if (entity.group.position.x > 24.6) {
+        entity.group.position.x = 24.6;
+        entity.velocity.x = -Math.abs(entity.velocity.x) * 0.5;
+      }
+      if (entity.group.position.z < -25.3) {
+        entity.group.position.z = -25.3;
+        entity.velocity.z = Math.abs(entity.velocity.z) * 0.5;
+      } else if (entity.group.position.z > 20.2) {
+        entity.group.position.z = 20.2;
+        entity.velocity.z = -Math.abs(entity.velocity.z) * 0.5;
+      }
       entity.group.rotation.x += 4.5 * dt;
       entity.group.rotation.z += 3.2 * dt;
 
       const floorY =
         this.orchard.getTerrainHeight(entity.group.position.x, entity.group.position.z) + 0.085;
       if (entity.group.position.y <= floorY) {
-        entity.group.position.y = floorY;
+        const clear = this.orchard.resolveClearGroundPosition(
+          entity.group.position.x,
+          entity.group.position.z,
+          0.22
+        );
+        entity.group.position.set(clear.x, clear.y + 0.085, clear.z);
         if (entity.bouncesLeft > 0 && Math.abs(entity.velocity.y) > 1.2) {
           entity.velocity.y = Math.abs(entity.velocity.y) * 0.36;
           entity.velocity.x *= 0.55;

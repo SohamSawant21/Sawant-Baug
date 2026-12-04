@@ -22,6 +22,7 @@ renderer.autoClear = false;
 
 const gameState = new GameState();
 const sound = new SoundEngine();
+sound.setMuted(gameState.isMuted);
 const orchard = new OrchardScene();
 const cashews = new CashewManager(orchard);
 const buckets = new BucketManager(orchard);
@@ -200,7 +201,7 @@ hud = new HudManager({
   onPlayGame: (startFresh: boolean) => {
     if (startFresh) {
       gameState.resetSave();
-      cashews.respawnAll();
+      cashews.respawnAll(gameState);
     }
     controller.setPose(0, 11.2, 0, -0.12);
     controller.requestLock();
@@ -226,7 +227,7 @@ hud = new HudManager({
   },
   onStartNextMorning: () => {
     gameState.startNextMorning();
-    cashews.respawnAll();
+    cashews.respawnAll(gameState);
     hud.showToast(`Day ${gameState.day} Morning — Fresh harvest awaits!`, 'good');
   },
   onKeepPlayingEndless: () => {
@@ -235,12 +236,13 @@ hud = new HudManager({
   },
   onStartFreshRun: () => {
     gameState.resetSave();
-    cashews.respawnAll();
+    cashews.respawnAll(gameState);
     hud.showToast('Started fresh Day 1 harvest!', 'good');
   },
   onToggleMute: () => {
     gameState.isMuted = !gameState.isMuted;
     sound.setMuted(gameState.isMuted);
+    gameState.save();
   },
   onSkipTutorial: () => {
     gameState.skipTutorial();
@@ -261,12 +263,12 @@ hud = new HudManager({
     hud.showToast('Dev: Skipped to Sunset', 'normal');
   },
   onDebugRespawnOrchard: () => {
-    cashews.respawnAll();
+    cashews.respawnAll(gameState);
     hud.showToast('Dev: Orchard cashews respawned', 'good');
   },
   onDebugResetSave: () => {
     gameState.resetSave();
-    cashews.respawnAll();
+    cashews.respawnAll(gameState);
     if (hud.activeModal === 'shop') {
       hud.renderShop(gameState);
     }
@@ -310,6 +312,14 @@ controller = new FirstPersonController(
     onPulseBucketMarker: () => hud.pulseBucketMarker()
   }
 );
+
+const unlockAudioOnFirstGesture = () => {
+  sound.unlock();
+  window.removeEventListener('pointerdown', unlockAudioOnFirstGesture, true);
+  window.removeEventListener('keydown', unlockAudioOnFirstGesture, true);
+};
+window.addEventListener('pointerdown', unlockAudioOnFirstGesture, true);
+window.addEventListener('keydown', unlockAudioOnFirstGesture, true);
 
 canvas.addEventListener('click', () => {
   if (hud.activeModal === null && !controller.isLocked) {

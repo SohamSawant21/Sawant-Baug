@@ -139,6 +139,7 @@ export class FirstPersonController {
       if (e.code === 'KeyM' && !e.repeat) {
         this.gameState.isMuted = !this.gameState.isMuted;
         this.sound.setMuted(this.gameState.isMuted);
+        this.gameState.save();
         return;
       }
 
@@ -303,6 +304,7 @@ export class FirstPersonController {
   }
 
   private performFlickToBasket(): void {
+    this.autoFlickPendingTimer = -1;
     if (this.gameState.skewered.length === 0) return;
 
     if (this.gameState.remainingBucketSpace <= 0) {
@@ -521,7 +523,7 @@ export class FirstPersonController {
         this.raycaster.ray,
         this.gameState.reachDistance
       );
-      if (assisted && !hit) {
+      if (assisted && (!hit || hit.part === 'nut')) {
         hit = { cashewId: assisted.id, part: 'bonda', point: assisted.group.position.clone() };
       }
     }
@@ -581,11 +583,20 @@ export class FirstPersonController {
     }
   }
 
-  private raycastCashew(
-    maxDistance: number
-  ): { cashewId: number; part: HitPart; point: THREE.Vector3 } | null {
+  private getMaxUnoccludedDistance(maxDistance: number): number {
     this.raycaster.setFromCamera(this.centerNDC, this.camera);
     this.raycaster.far = maxDistance;
+    const occHits = this.raycaster.intersectObjects(this.orchard.occluders, false);
+    return occHits.length > 0 ? occHits[0].distance : maxDistance;
+  }
+
+  private raycastCashew(
+    maxDistance: number,
+    precomputedMaxDist?: number
+  ): { cashewId: number; part: HitPart; point: THREE.Vector3 } | null {
+    const effectiveMax = precomputedMaxDist ?? this.getMaxUnoccludedDistance(maxDistance);
+    this.raycaster.setFromCamera(this.centerNDC, this.camera);
+    this.raycaster.far = effectiveMax;
     const hits = this.raycaster.intersectObjects(this.cashews.getRaycastTargets(), false);
     if (hits.length === 0) return null;
 
@@ -603,20 +614,21 @@ export class FirstPersonController {
     this.currentContext = { kind: 'default', hint: '' };
     let hoveredRipeCashewId: number | null = null;
 
+    const maxOcc5 = this.getMaxUnoccludedDistance(5.0);
     this.raycaster.setFromCamera(this.centerNDC, this.camera);
 
     // 1. Check Placed Bucket (3.2m) & Verandah/Courtyard/Gate interactables (3.8m)
     const bucketTarget = this.buckets.getRaycastTarget();
     let bucketHitDist = Infinity;
     if (bucketTarget) {
-      this.raycaster.far = 3.2;
+      this.raycaster.far = Math.min(3.2, maxOcc5);
       const bHits = this.raycaster.intersectObject(bucketTarget, false);
       if (bHits.length > 0) {
         bucketHitDist = bHits[0].distance;
       }
     }
 
-    this.raycaster.far = 3.8;
+    this.raycaster.far = Math.min(3.8, maxOcc5);
     const interactHits = this.raycaster.intersectObjects(this.orchard.interactables, false);
     const stationHitDist = interactHits.length > 0 ? interactHits[0].distance : Infinity;
 
@@ -645,7 +657,7 @@ export class FirstPersonController {
 
     // 2. Hook mode tree canopy check
     if (this.gameState.hasBambooStick && this.gameState.toolMode === 'hook') {
-      this.raycaster.far = 5.0;
+      this.raycaster.far = maxOcc5;
       const treeHits = this.raycaster.intersectObjects(this.orchard.treeCanopyTargets, false);
       if (treeHits.length > 0) {
         const treeId = treeHits[0].object.userData.treeId as number | undefined;
@@ -660,10 +672,13 @@ export class FirstPersonController {
           return;
         }
       }
+      this.cashews.setHighlightedCashew(null);
+      return;
     }
 
     // 3. Cashew raycast check + subtle target highlight
-    const hit = this.raycastCashew(this.gameState.reachDistance);
+    const cashewMax = Math.min(this.gameState.reachDistance, maxOcc5);
+    const hit = this.raycastCashew(this.gameState.reachDistance, cashewMax);
     if (hit) {
       if (hit.part === 'bonda') {
         hoveredRipeCashewId = hit.cashewId;
@@ -762,7 +777,7 @@ export class FirstPersonController {
   }
 
   public update(dt: number): number {
-    if (this.autoFlickPendingTimer > 0) {
+    if (this.isLocked && this.autoFlickPendingTimer > 0) {
       this.autoFlickPendingTimer -= dt;
       if (this.autoFlickPendingTimer <= 0) {
         this.autoFlickPendingTimer = -1;
@@ -818,7 +833,10 @@ export class FirstPersonController {
       }
     }
 
-    const groundY = this.orchard.getTerrainHeight(this.camera.position.x, this.camera.position.z);
+    const groundY =
+      this.camera.position.z < -26.5
+        ? 0.04
+        : this.orchard.getTerrainHeight(this.camera.position.x, this.camera.position.z);
     this.camera.position.y = groundY + this.eyeHeight;
     this.camera.updateMatrixWorld();
 
@@ -826,9 +844,34 @@ export class FirstPersonController {
     return moveSpeed;
   }
 
-  private resolveCollisions(nx: number, nz: number): { x: number; z: number } {
+  private clampPlayableBounds(nx: number, nz: number, prevZ: number): { x: number; z: number } {
+    if (!this.gameState.upperTerraceUnlocked) {
+      return {
+        x: THREE.MathUtils.clamp(nx, -24.8, 24.8),
+        z: THREE.MathUtils.clamp(nz, -25.4, 20.5)
+      };
+    }
+
     let x = THREE.MathUtils.clamp(nx, -24.8, 24.8);
-    let z = THREE.MathUtils.clamp(nz, -25.4, 20.5);
+    let z = THREE.MathUtils.clamp(nz, -30.0, 20.5);
+
+    if (z < -25.4) {
+      if (prevZ >= -25.4 && Math.abs(x) > 1.15) {
+        z = -25.4;
+      } else if (prevZ <= -27.2 && z > -27.2 && Math.abs(x) > 1.15) {
+        z = -27.2;
+      } else if (z > -27.2) {
+        x = THREE.MathUtils.clamp(x, -1.15, 1.15);
+      } else {
+        x = THREE.MathUtils.clamp(x, -2.85, 2.85);
+      }
+    }
+    return { x, z };
+  }
+
+  private resolveCollisions(nx: number, nz: number): { x: number; z: number } {
+    const prevZ = this.camera.position.z;
+    let { x, z } = this.clampPlayableBounds(nx, nz, prevZ);
     const playerRadius = 0.42;
 
     for (const c of this.orchard.circleColliders) {
@@ -844,7 +887,7 @@ export class FirstPersonController {
       }
     }
 
-    for (const b of this.orchard.boxColliders) {
+    const pushBox = (b: { minX: number; maxX: number; minZ: number; maxZ: number }) => {
       const closestX = THREE.MathUtils.clamp(x, b.minX, b.maxX);
       const closestZ = THREE.MathUtils.clamp(z, b.minZ, b.maxZ);
       const dx = x - closestX;
@@ -860,8 +903,15 @@ export class FirstPersonController {
           x += playerRadius;
         }
       }
+    };
+
+    for (const b of this.orchard.boxColliders) {
+      pushBox(b);
+    }
+    if (!this.gameState.upperTerraceUnlocked) {
+      pushBox(this.orchard.terraceBarCollider);
     }
 
-    return { x, z };
+    return this.clampPlayableBounds(x, z, prevZ);
   }
 }

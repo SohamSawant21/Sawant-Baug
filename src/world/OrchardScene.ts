@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DEMO_GOAL_RUPEES, GameState } from '../game/GameState';
 
 export type InteractableType = 'crate' | 'shop' | 'mat' | 'scale' | 'terrace_gate';
@@ -39,8 +40,15 @@ export class OrchardScene {
   public readonly trees: CashewTree[] = [];
   public readonly interactables: THREE.Object3D[] = [];
   public readonly treeCanopyTargets: THREE.Object3D[] = [];
+  public readonly occluders: THREE.Object3D[] = [];
   public readonly circleColliders: ColliderCircle[] = [];
   public readonly boxColliders: ColliderBox[] = [];
+  public readonly terraceBarCollider: ColliderBox = {
+    minX: -1.7,
+    maxX: 1.7,
+    minZ: -26.0,
+    maxZ: -25.6
+  };
 
   public readonly workbenchPos = new THREE.Vector3(0.2, 0, 15.6);
   public readonly cratePos = new THREE.Vector3(-4.2, 0, 15.2);
@@ -62,15 +70,42 @@ export class OrchardScene {
   private seaTex!: THREE.CanvasTexture;
 
   private cratePileGroup!: THREE.Group;
+  private crateInstancedMesh!: THREE.InstancedMesh;
   private matRolledMesh!: THREE.Mesh;
   private matUnrolledGroup!: THREE.Group;
   private matCashewsGroup!: THREE.Group;
+  private matInstancedMesh!: THREE.InstancedMesh;
+  private matInstancedMat!: THREE.MeshStandardMaterial;
   private matProgressSprite!: THREE.Sprite;
   private matProgressCanvas!: HTMLCanvasElement;
   private matProgressTex!: THREE.CanvasTexture;
   private scalePanGroup!: THREE.Group;
   private terraceBarPivot!: THREE.Group;
   private tutorialMarkerGroup!: THREE.Group;
+
+  private readonly scratchDummy = new THREE.Object3D();
+  private readonly scratchSunDir = new THREE.Vector3();
+  private readonly scratchColorA = new THREE.Color();
+  private readonly scratchColorB = new THREE.Color();
+  private readonly scratchTopCol = new THREE.Color();
+  private readonly scratchHorizCol = new THREE.Color();
+  private readonly scratchFogCol = new THREE.Color();
+  private readonly scratchSunCol = new THREE.Color();
+
+  private readonly dlMorningTop = new THREE.Color(0x58a8eb);
+  private readonly dlNoonTop = new THREE.Color(0x6ab7f5);
+  private readonly dlSunsetTop = new THREE.Color(0x3a2449);
+  private readonly dlMorningHoriz = new THREE.Color(0xf6d5a8);
+  private readonly dlNoonHoriz = new THREE.Color(0xede1bc);
+  private readonly dlSunsetHoriz = new THREE.Color(0xe86a33);
+  private readonly dlMorningFog = new THREE.Color(0xf0d5ae);
+  private readonly dlNoonFog = new THREE.Color(0xeadfc0);
+  private readonly dlSunsetFog = new THREE.Color(0xc96033);
+  private readonly dlMorningSun = new THREE.Color(0xfff3d6);
+  private readonly dlNoonSun = new THREE.Color(0xfff7e2);
+  private readonly dlSunsetSun = new THREE.Color(0xff8c42);
+  private readonly matWetColor = new THREE.Color(0x6d5c50);
+  private readonly matDriedColor = new THREE.Color(0xcda66e);
 
   private lastCrateVisualCount = -1;
   private lastMatVisualKey = '';
@@ -783,19 +818,50 @@ export class OrchardScene {
     this.buildVillageAtmosphere();
   }
 
+  private mergeBakedGeometries(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
+    if (geos.length === 0) return null;
+    const normalized = geos.map((g) => {
+      const nonIdx = g.index ? g.toNonIndexed() : g;
+      if (!nonIdx.attributes.normal) {
+        nonIdx.computeVertexNormals();
+      }
+      return nonIdx;
+    });
+    const merged = mergeGeometries(normalized, false);
+    for (let i = 0; i < normalized.length; i++) {
+      if (normalized[i] !== geos[i]) normalized[i].dispose();
+      geos[i].dispose();
+    }
+    return merged;
+  }
+
+  private createColoredPart(
+    geo: THREE.BufferGeometry,
+    colorHex: number,
+    matrix?: THREE.Matrix4
+  ): THREE.BufferGeometry {
+    const part = geo.index ? geo.toNonIndexed() : geo.clone();
+    if (matrix) part.applyMatrix4(matrix);
+    if (!part.attributes.normal) part.computeVertexNormals();
+    part.deleteAttribute('uv');
+    const count = part.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    this.scratchColorA.setHex(colorHex);
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = this.scratchColorA.r;
+      colors[i * 3 + 1] = this.scratchColorA.g;
+      colors[i * 3 + 2] = this.scratchColorA.b;
+    }
+    part.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return part;
+  }
+
   private buildGroundedExteriorTreesAndPalms(): void {
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3e2a, roughness: 0.92 });
     const palmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x73563d, roughness: 0.88 });
-    const coconutMat = new THREE.MeshStandardMaterial({ color: 0x4b311d, roughness: 0.78 });
-    const frondMatA = new THREE.MeshStandardMaterial({
-      color: 0x3b7a34,
-      roughness: 0.78,
-      flatShading: true,
-      side: THREE.DoubleSide
-    });
-    const frondMatB = new THREE.MeshStandardMaterial({
-      color: 0x4e913d,
-      roughness: 0.76,
+    const crownMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.77,
       flatShading: true,
       side: THREE.DoubleSide
     });
@@ -805,34 +871,45 @@ export class OrchardScene {
       new THREE.MeshStandardMaterial({ color: 0x2d5426, roughness: 0.88, flatShading: true })
     ];
 
-    const buildFrondGroup = (mat: THREE.Material): THREE.Group => {
-      const frond = new THREE.Group();
-      const ribCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(0, 0.35, 0.95),
-        new THREE.Vector3(0, 0.12, 2.05),
-        new THREE.Vector3(0, -0.58, 3.05)
-      ]);
-      const rib = new THREE.Mesh(new THREE.TubeGeometry(ribCurve, 8, 0.032, 5, false), mat);
-      frond.add(rib);
+    // Pre-build a single reusable frond geometry template (1 rib + 6 blades) in local frond space
+    const ribCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0.35, 0.95),
+      new THREE.Vector3(0, 0.12, 2.05),
+      new THREE.Vector3(0, -0.58, 3.05)
+    ]);
+    const ribTemplate = new THREE.TubeGeometry(ribCurve, 8, 0.032, 5, false);
+    const bladeTemplate = new THREE.PlaneGeometry(0.95, 0.56);
+    bladeTemplate.rotateX(-Math.PI / 2);
+    const coconutTemplate = new THREE.SphereGeometry(0.16, 7, 6);
 
-      const bladeGeo = new THREE.PlaneGeometry(0.95, 0.56);
-      bladeGeo.rotateX(-Math.PI / 2);
-      for (let s = 1; s <= 6; s++) {
-        const t = s / 6.5;
-        const pt = ribCurve.getPoint(t);
-        const tangent = ribCurve.getTangent(t);
-        const widthScale = Math.sin(t * Math.PI) * 1.15 + 0.32;
-        const blade = new THREE.Mesh(bladeGeo, mat);
-        blade.position.copy(pt);
-        blade.scale.set(widthScale, 1, 1.15);
-        blade.rotation.x = -Math.atan2(tangent.y, tangent.z);
-        frond.add(blade);
-      }
-      return frond;
-    };
+    const frondBaseParts: THREE.BufferGeometry[] = [
+      ribTemplate.index ? ribTemplate.toNonIndexed() : ribTemplate.clone()
+    ];
+    for (let s = 1; s <= 6; s++) {
+      const t = s / 6.5;
+      const pt = ribCurve.getPoint(t);
+      const tangent = ribCurve.getTangent(t);
+      const widthScale = Math.sin(t * Math.PI) * 1.15 + 0.32;
+      this.scratchDummy.position.copy(pt);
+      this.scratchDummy.scale.set(widthScale, 1, 1.15);
+      this.scratchDummy.rotation.set(-Math.atan2(tangent.y, tangent.z), 0, 0);
+      this.scratchDummy.updateMatrix();
+      const bGeo = bladeTemplate.index ? bladeTemplate.toNonIndexed() : bladeTemplate.clone();
+      bGeo.applyMatrix4(this.scratchDummy.matrix);
+      frondBaseParts.push(bGeo);
+    }
+    ribTemplate.dispose();
+    bladeTemplate.dispose();
+    const mergedFrondTemplate = this.mergeBakedGeometries(frondBaseParts)!;
 
-    const buildTaperedPalmTrunk = (curve: THREE.CatmullRomCurve3, rBase: number, rTop: number): THREE.Mesh => {
+    const palmTrunkGeos: THREE.BufferGeometry[] = [];
+    const buildTaperedPalmTrunkGeo = (
+      curve: THREE.CatmullRomCurve3,
+      rBase: number,
+      rTop: number,
+      offset: THREE.Vector3
+    ): THREE.BufferGeometry => {
       const tubularSegments = 16;
       const radialSegments = 7;
       const geo = new THREE.TubeGeometry(curve, tubularSegments, 1.0, radialSegments, false);
@@ -851,14 +928,14 @@ export class OrchardScene {
           const vz = pos.getZ(idx) - center.z;
           pos.setXYZ(
             idx,
-            center.x + vx * radius * ringPulse,
-            center.y + vy * radius * ringPulse,
-            center.z + vz * radius * ringPulse
+            center.x + vx * radius * ringPulse + offset.x,
+            center.y + vy * radius * ringPulse + offset.y,
+            center.z + vz * radius * ringPulse + offset.z
           );
         }
       }
       geo.computeVertexNormals();
-      return new THREE.Mesh(geo, palmTrunkMat);
+      return geo;
     };
 
     const spawnCoconutPalm = (x: number, z: number, seed: number) => {
@@ -866,9 +943,7 @@ export class OrchardScene {
       const y = this.getExteriorHeight(x, z);
       if (distBuf < 2.4 || y < -2.2) return;
 
-      const palm = new THREE.Group();
-      palm.position.set(x, y - 0.8, z);
-
+      const basePos = new THREE.Vector3(x, y - 0.8, z);
       const h = 7.8 + (seed % 5) * 0.95;
       const leanAngle = ((seed % 7) / 7) * Math.PI * 2;
       const leanDist = 1.3 + (seed % 4) * 0.45;
@@ -882,70 +957,44 @@ export class OrchardScene {
         new THREE.Vector3(lx, h, lz)
       ]);
 
-      palm.add(buildTaperedPalmTrunk(curve, 0.28, 0.12));
+      palmTrunkGeos.push(buildTaperedPalmTrunkGeo(curve, 0.28, 0.12, basePos));
 
+      // Merge coconuts + all 9 fronds into 1 swaying crown mesh per palm
       const crown = new THREE.Group();
-      crown.position.copy(curve.getPoint(1));
+      const tip = curve.getPoint(1);
+      crown.position.set(basePos.x + tip.x, basePos.y + tip.y, basePos.z + tip.z);
 
+      const crownParts: THREE.BufferGeometry[] = [];
       for (let c = 0; c < 4; c++) {
         const ca = (c / 4) * Math.PI * 2 + seed;
-        const nut = new THREE.Mesh(new THREE.SphereGeometry(0.16, 7, 6), coconutMat);
-        nut.position.set(Math.cos(ca) * 0.18, -0.18, Math.sin(ca) * 0.18);
-        nut.scale.set(1, 1.2, 1);
-        crown.add(nut);
+        this.scratchDummy.position.set(Math.cos(ca) * 0.18, -0.18, Math.sin(ca) * 0.18);
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1, 1.2, 1);
+        this.scratchDummy.updateMatrix();
+        crownParts.push(this.createColoredPart(coconutTemplate, 0x4b311d, this.scratchDummy.matrix));
       }
 
       for (let f = 0; f < 9; f++) {
         const ang = (f / 9) * Math.PI * 2 + seed * 0.4;
-        const frond = buildFrondGroup(f % 2 === 0 ? frondMatA : frondMatB);
-        frond.rotation.y = ang;
-        frond.rotation.x = 0.08 + (f % 3) * 0.14;
-        frond.scale.setScalar(0.88 + (f % 3) * 0.1);
-        crown.add(frond);
+        this.scratchDummy.position.set(0, 0, 0);
+        this.scratchDummy.rotation.set(0.08 + (f % 3) * 0.14, ang, 0, 'YXZ');
+        this.scratchDummy.scale.setScalar(0.88 + (f % 3) * 0.1);
+        this.scratchDummy.updateMatrix();
+        crownParts.push(
+          this.createColoredPart(
+            mergedFrondTemplate,
+            f % 2 === 0 ? 0x3b7a34 : 0x4e913d,
+            this.scratchDummy.matrix
+          )
+        );
       }
 
-      palm.add(crown);
+      const crownGeo = this.mergeBakedGeometries(crownParts);
+      if (crownGeo) {
+        crown.add(new THREE.Mesh(crownGeo, crownMat));
+      }
       this.palmSways.push({ crown, phase: seed * 1.1, speed: 0.85 + (seed % 3) * 0.18 });
-      this.scene.add(palm);
-    };
-
-    const spawnExteriorFullTree = (x: number, z: number, seed: number) => {
-      const distBuf = this.getExteriorBufferDist(x, z);
-      const y = this.getExteriorHeight(x, z);
-      if (distBuf < 2.6 || y < -1.8) return;
-
-      const tree = new THREE.Group();
-      tree.position.set(x, y - 0.8, z);
-
-      const scale = 0.9 + (seed % 5) * 0.16;
-      const trunkH = 3.2 * scale;
-      const trunk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24 * scale, 0.44 * scale, trunkH, 7),
-        trunkMat
-      );
-      trunk.position.y = trunkH * 0.5;
-      trunk.rotation.z = ((seed % 3) - 1) * 0.06;
-      tree.add(trunk);
-
-      const canopyRoot = new THREE.Group();
-      canopyRoot.position.set(0, trunkH * 0.95, 0);
-      tree.add(canopyRoot);
-
-      const mat = canopyMats[seed % canopyMats.length];
-      for (let c = 0; c < 4; c++) {
-        const ang = (c / 3) * Math.PI * 2 + seed;
-        const rad = c === 3 ? 1.95 * scale : 1.55 * scale;
-        const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(rad, 0), mat);
-        if (c === 3) {
-          puff.position.set(0, 1.15 * scale, 0);
-        } else {
-          puff.position.set(Math.cos(ang) * 1.15 * scale, 0.55 * scale, Math.sin(ang) * 1.15 * scale);
-        }
-        puff.scale.set(1.2, 0.78, 1.15);
-        canopyRoot.add(puff);
-      }
-
-      this.scene.add(tree);
+      this.scene.add(crown);
     };
 
     const palmPlacements: [number, number][] = [
@@ -956,13 +1005,74 @@ export class OrchardScene {
     ];
     palmPlacements.forEach(([px, pz], idx) => spawnCoconutPalm(px, pz, idx + 1));
 
+    coconutTemplate.dispose();
+    mergedFrondTemplate.dispose();
+
+    const mergedTrunks = this.mergeBakedGeometries(palmTrunkGeos);
+    if (mergedTrunks) {
+      this.scene.add(new THREE.Mesh(mergedTrunks, palmTrunkMat));
+    }
+
+    // Batch up to 64 exterior full trees into 4 InstancedMeshes (1 trunk + 3 canopy colors)
+    const extTrunkMatrices: THREE.Matrix4[] = [];
+    const extCanopyMatrices: THREE.Matrix4[][] = [[], [], []];
+
     for (let i = 0; i < 64; i++) {
       const ang = (i / 64) * Math.PI * 2 + (i % 3) * 0.08;
       const dist = 38 + (i % 5) * 18 + Math.sin(i * 3.1) * 7;
       const tx = Math.cos(ang) * dist;
       const tz = Math.sin(ang) * dist - 2.5;
-      spawnExteriorFullTree(tx, tz, i + 7);
+      const seed = i + 7;
+      const distBuf = this.getExteriorBufferDist(tx, tz);
+      const y = this.getExteriorHeight(tx, tz);
+      if (distBuf < 2.6 || y < -1.8) continue;
+
+      const scale = 0.9 + (seed % 5) * 0.16;
+      const trunkH = 3.2 * scale;
+      const baseY = y - 0.8;
+
+      this.scratchDummy.position.set(tx, baseY + trunkH * 0.5, tz);
+      this.scratchDummy.rotation.set(0, 0, ((seed % 3) - 1) * 0.06);
+      this.scratchDummy.scale.set(scale, scale, scale);
+      this.scratchDummy.updateMatrix();
+      extTrunkMatrices.push(this.scratchDummy.matrix.clone());
+
+      const matBucket = extCanopyMatrices[seed % canopyMats.length];
+      for (let c = 0; c < 4; c++) {
+        const ca = (c / 3) * Math.PI * 2 + seed;
+        const rad = c === 3 ? 1.95 * scale : 1.55 * scale;
+        if (c === 3) {
+          this.scratchDummy.position.set(tx, baseY + trunkH * 0.95 + 1.15 * scale, tz);
+        } else {
+          this.scratchDummy.position.set(
+            tx + Math.cos(ca) * 1.15 * scale,
+            baseY + trunkH * 0.95 + 0.55 * scale,
+            tz + Math.sin(ca) * 1.15 * scale
+          );
+        }
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1.2 * rad, 0.78 * rad, 1.15 * rad);
+        this.scratchDummy.updateMatrix();
+        matBucket.push(this.scratchDummy.matrix.clone());
+      }
     }
+
+    if (extTrunkMatrices.length > 0) {
+      const trunkGeo = new THREE.CylinderGeometry(0.24, 0.44, 3.2, 7);
+      const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, extTrunkMatrices.length);
+      extTrunkMatrices.forEach((m, idx) => trunkInst.setMatrixAt(idx, m));
+      trunkInst.instanceMatrix.needsUpdate = true;
+      this.scene.add(trunkInst);
+    }
+
+    const puffUnitGeo = new THREE.DodecahedronGeometry(1.0, 0);
+    extCanopyMatrices.forEach((matrices, matIdx) => {
+      if (matrices.length === 0) return;
+      const inst = new THREE.InstancedMesh(puffUnitGeo, canopyMats[matIdx], matrices.length);
+      matrices.forEach((m, idx) => inst.setMatrixAt(idx, m));
+      inst.instanceMatrix.needsUpdate = true;
+      this.scene.add(inst);
+    });
   }
 
   private buildVillageAtmosphere(): void {
@@ -979,16 +1089,24 @@ export class OrchardScene {
       const py = this.getExteriorHeight(px, pz) + 0.07;
       pathPts.push(new THREE.Vector3(px, py, pz));
     }
+    const pathGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < pathPts.length - 1; i++) {
       const a = pathPts[i];
       const b = pathPts[i + 1];
       const len = a.distanceTo(b);
-      const mid = a.clone().add(b).multiplyScalar(0.5);
-      const seg = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, len + 0.3), soilPathMat);
-      seg.position.copy(mid);
-      seg.lookAt(b);
-      seg.receiveShadow = true;
-      this.scene.add(seg);
+      this.scratchDummy.position.copy(a).add(b).multiplyScalar(0.5);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.lookAt(b);
+      this.scratchDummy.updateMatrix();
+      const segGeo = new THREE.BoxGeometry(2.2, 0.08, len + 0.3);
+      segGeo.applyMatrix4(this.scratchDummy.matrix);
+      pathGeos.push(segGeo);
+    }
+    const mergedPath = this.mergeBakedGeometries(pathGeos);
+    if (mergedPath) {
+      const pathMesh = new THREE.Mesh(mergedPath, soilPathMat);
+      pathMesh.receiveShadow = true;
+      this.scene.add(pathMesh);
     }
 
     // 2. Small distant Konkan village houses (ghars) nestled cleanly on terrain pads
@@ -1042,7 +1160,11 @@ export class OrchardScene {
       this.scene.add(house);
     });
 
-    // 3. Laterite boulders & tropical fern/shrub clusters just outside the waist-high wall
+    // 3. Laterite boulders & tropical fern/shrub clusters just outside the waist-high wall (merged)
+    const rockGeos: THREE.BufferGeometry[] = [];
+    const shrubAGeos: THREE.BufferGeometry[] = [];
+    const shrubBGeos: THREE.BufferGeometry[] = [];
+
     for (let i = 0; i < 42; i++) {
       const side = i % 4;
       let bx = 0;
@@ -1069,34 +1191,54 @@ export class OrchardScene {
 
       if (i % 2 === 0) {
         const r = 0.42 + (i % 3) * 0.24;
-        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), rockMat);
-        rock.position.set(bx, by + r * 0.25 - 0.12, bz);
-        rock.scale.set(1.3, 0.72, 1.1);
-        rock.rotation.set(i, i * 0.7, 0);
-        rock.castShadow = true;
-        rock.receiveShadow = true;
-        this.scene.add(rock);
+        this.scratchDummy.position.set(bx, by + r * 0.25 - 0.12, bz);
+        this.scratchDummy.scale.set(1.3, 0.72, 1.1);
+        this.scratchDummy.rotation.set(i, i * 0.7, 0);
+        this.scratchDummy.updateMatrix();
+        const rGeo = new THREE.DodecahedronGeometry(r, 0);
+        rGeo.applyMatrix4(this.scratchDummy.matrix);
+        rockGeos.push(rGeo);
       } else {
-        const shrub = new THREE.Group();
-        shrub.position.set(bx, by - 0.1, bz);
         for (let f = 0; f < 3; f++) {
-          const frond = new THREE.Mesh(
-            new THREE.DodecahedronGeometry(0.45 + f * 0.08, 0),
-            f % 2 === 0 ? shrubMatA : shrubMatB
+          this.scratchDummy.position.set(
+            bx + (f - 1) * 0.28,
+            by - 0.1 + 0.25 + (f === 1 ? 0.12 : 0),
+            bz + (f % 2) * 0.15
           );
-          frond.position.set((f - 1) * 0.28, 0.25 + (f === 1 ? 0.12 : 0), (f % 2) * 0.15);
-          frond.scale.set(1.2, 0.65, 1.1);
-          shrub.add(frond);
+          this.scratchDummy.rotation.set(0, 0, 0);
+          this.scratchDummy.scale.set(1.2, 0.65, 1.1);
+          this.scratchDummy.updateMatrix();
+          const fGeo = new THREE.DodecahedronGeometry(0.45 + f * 0.08, 0);
+          fGeo.applyMatrix4(this.scratchDummy.matrix);
+          if (f % 2 === 0) shrubAGeos.push(fGeo);
+          else shrubBGeos.push(fGeo);
         }
-        this.scene.add(shrub);
       }
     }
+
+    const mergedRocks = this.mergeBakedGeometries(rockGeos);
+    if (mergedRocks) {
+      const rocks = new THREE.Mesh(mergedRocks, rockMat);
+      rocks.castShadow = true;
+      rocks.receiveShadow = true;
+      this.scene.add(rocks);
+    }
+    const mergedShrubA = this.mergeBakedGeometries(shrubAGeos);
+    if (mergedShrubA) this.scene.add(new THREE.Mesh(mergedShrubA, shrubMatA));
+    const mergedShrubB = this.mergeBakedGeometries(shrubBGeos);
+    if (mergedShrubB) this.scene.add(new THREE.Mesh(mergedShrubB, shrubMatB));
   }
 
   private buildBoundaryWalls(): void {
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x823726, roughness: 0.94 });
     const blockMatA = new THREE.MeshStandardMaterial({ color: 0x702d1e, roughness: 0.92 });
     const blockMatB = new THREE.MeshStandardMaterial({ color: 0x91412c, roughness: 0.92 });
+
+    const baseGeos: THREE.BufferGeometry[] = [];
+    const blockAGeos: THREE.BufferGeometry[] = [];
+    const blockBGeos: THREE.BufferGeometry[] = [];
+    const wallTransform = new THREE.Matrix4();
+    const localMat = new THREE.Matrix4();
 
     const addRuggedWall = (x1: number, z1: number, x2: number, z2: number) => {
       const dx = x2 - x1;
@@ -1106,36 +1248,41 @@ export class OrchardScene {
       const cx = (x1 + x2) / 2;
       const cz = (z1 + z2) / 2;
 
-      const group = new THREE.Group();
+      this.scratchDummy.position.set(cx, 0, cz);
+      this.scratchDummy.rotation.set(0, angle, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      wallTransform.copy(this.scratchDummy.matrix);
+
       const baseH = 0.78;
-      const base = new THREE.Mesh(new THREE.BoxGeometry(0.62, baseH, len), wallMat);
-      base.position.y = baseH / 2;
-      base.castShadow = true;
-      base.receiveShadow = true;
-      group.add(base);
+      this.scratchDummy.position.set(0, baseH / 2, 0);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      localMat.multiplyMatrices(wallTransform, this.scratchDummy.matrix);
+      const baseGeo = new THREE.BoxGeometry(0.62, baseH, len);
+      baseGeo.applyMatrix4(localMat);
+      baseGeos.push(baseGeo);
 
       // Rugged stone-block top course with varied heights (waist-high ~1.05m)
       const count = Math.max(2, Math.floor(len / 1.15));
       for (let i = 0; i < count; i++) {
         const bz = -len / 2 + (i + 0.5) * (len / count);
         const hVar = 0.22 + ((i * 7 + Math.round(cx)) % 3) * 0.07; // tops out around 1.00..1.14m
-        const block = new THREE.Mesh(
-          new THREE.BoxGeometry(0.68, hVar, len / count - 0.05),
-          i % 2 === 0 ? blockMatA : blockMatB
-        );
-        block.position.set(
+        this.scratchDummy.position.set(
           ((i % 3) - 1) * 0.015,
           baseH + hVar / 2 - 0.02,
           bz
         );
-        block.castShadow = true;
-        block.receiveShadow = true;
-        group.add(block);
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1, 1, 1);
+        this.scratchDummy.updateMatrix();
+        localMat.multiplyMatrices(wallTransform, this.scratchDummy.matrix);
+        const bGeo = new THREE.BoxGeometry(0.68, hVar, len / count - 0.05);
+        bGeo.applyMatrix4(localMat);
+        if (i % 2 === 0) blockAGeos.push(bGeo);
+        else blockBGeos.push(bGeo);
       }
-
-      group.position.set(cx, 0, cz);
-      group.rotation.y = angle;
-      this.scene.add(group);
     };
 
     // North wall leaves gap around x = -1.7..1.7 for Upper Terrace Gate
@@ -1149,6 +1296,31 @@ export class OrchardScene {
     addRuggedWall(-26, 21.5, -8.6, 21.5);
     addRuggedWall(4.2, 21.5, 9.0, 21.5);
     addRuggedWall(12.6, 21.5, 26, 21.5);
+
+    const mergedBase = this.mergeBakedGeometries(baseGeos);
+    if (mergedBase) {
+      const m = new THREE.Mesh(mergedBase, wallMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.scene.add(m);
+      this.occluders.push(m);
+    }
+    const mergedBlockA = this.mergeBakedGeometries(blockAGeos);
+    if (mergedBlockA) {
+      const m = new THREE.Mesh(mergedBlockA, blockMatA);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.scene.add(m);
+      this.occluders.push(m);
+    }
+    const mergedBlockB = this.mergeBakedGeometries(blockBGeos);
+    if (mergedBlockB) {
+      const m = new THREE.Mesh(mergedBlockB, blockMatB);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.scene.add(m);
+      this.occluders.push(m);
+    }
   }
 
   private buildUpperTerraceGate(): void {
@@ -1167,6 +1339,33 @@ export class OrchardScene {
       gate.add(pillar);
       this.interactables.push(pillar);
       this.circleColliders.push({ x: px, z: this.terraceGatePos.z, radius: 0.48 });
+    }
+
+    // Seal side gap between gate pillars (±1.7 at z=-25.8) and north boundary wall (±1.9 at z=-26.8)
+    this.boxColliders.push(
+      { minX: -2.05, maxX: -1.45, minZ: -27.0, maxZ: -25.6 },
+      { minX: 1.45, maxX: 2.05, minZ: -27.0, maxZ: -25.6 }
+    );
+
+    // Bounded scenic coastal lookout pad just beyond the North Gate (z = -26.8..-30.5)
+    const lookoutPad = new THREE.Mesh(
+      new THREE.BoxGeometry(6.8, 0.12, 3.8),
+      new THREE.MeshStandardMaterial({ color: 0x8f4830, roughness: 0.9 })
+    );
+    lookoutPad.position.set(0, -0.02, -2.9); // world z = -28.7
+    lookoutPad.receiveShadow = true;
+    gate.add(lookoutPad);
+
+    for (const [cx, cz, cw, cd] of [
+      [-3.3, -2.9, 0.28, 3.8],
+      [3.3, -2.9, 0.28, 3.8],
+      [0, -4.72, 6.88, 0.28]
+    ] as [number, number, number, number][]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(cw, 0.42, cd), stoneMat);
+      curb.position.set(cx, 0.21, cz);
+      curb.castShadow = true;
+      curb.receiveShadow = true;
+      gate.add(curb);
     }
 
     const header = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.24, 0.34), woodMat);
@@ -1395,6 +1594,7 @@ export class OrchardScene {
     this.addVerandahProps(houseGroup, woodMat, skirtingMat);
 
     this.scene.add(houseGroup);
+    this.occluders.push(plinth, frontWall, backWall, leftWall, rightWall);
     // Solid AABB collision covering all 4 walls and verandah plinth
     this.boxColliders.push({ minX: -8.9, maxX: 4.5, minZ: 16.3, maxZ: 25.6 });
     // Tight collider for the firewood stack tucked against the west side wall
@@ -1432,6 +1632,21 @@ export class OrchardScene {
     this.cratePileGroup = new THREE.Group();
     this.cratePileGroup.position.y = 0.72;
     crateGroup.add(this.cratePileGroup);
+
+    const crateCashewGeo = new THREE.SphereGeometry(0.088, 6, 5);
+    const crateCashewMat = new THREE.MeshStandardMaterial({ roughness: 0.48 });
+    this.crateInstancedMesh = new THREE.InstancedMesh(crateCashewGeo, crateCashewMat, 54);
+    const crateYellow = new THREE.Color(0xf2b705);
+    const crateRed = new THREE.Color(0xd94826);
+    for (let i = 0; i < 54; i++) {
+      this.crateInstancedMesh.setColorAt(i, i % 2 === 0 ? crateYellow : crateRed);
+    }
+    if (this.crateInstancedMesh.instanceColor) {
+      this.crateInstancedMesh.instanceColor.needsUpdate = true;
+    }
+    this.crateInstancedMesh.count = 0;
+    this.crateInstancedMesh.frustumCulled = false;
+    this.cratePileGroup.add(this.crateInstancedMesh);
 
     this.scene.add(crateGroup);
     this.interactables.push(crateBox, innerDark, rim);
@@ -1525,6 +1740,13 @@ export class OrchardScene {
     this.matCashewsGroup = new THREE.Group();
     this.matCashewsGroup.position.y = 0.08;
     this.matUnrolledGroup.add(this.matCashewsGroup);
+
+    const matCashewGeo = new THREE.SphereGeometry(0.082, 6, 5);
+    this.matInstancedMat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.03 });
+    this.matInstancedMesh = new THREE.InstancedMesh(matCashewGeo, this.matInstancedMat, 48);
+    this.matInstancedMesh.count = 0;
+    this.matInstancedMesh.frustumCulled = false;
+    this.matCashewsGroup.add(this.matInstancedMesh);
 
     // Floating world-space drying progress sprite
     this.matProgressCanvas = document.createElement('canvas');
@@ -2025,6 +2247,8 @@ export class OrchardScene {
       depthWrite: false,
       roughness: 0.95
     });
+    const sharedStainGeo = new THREE.PlaneGeometry(7.2, 7.2);
+    const sharedRootGeo = new THREE.ConeGeometry(0.16, 0.72, 5);
 
     positions.forEach(([x, z], idx) => {
       const y = this.getTerrainHeight(x, z);
@@ -2036,7 +2260,7 @@ export class OrchardScene {
       treeGroup.position.set(x, y, z);
 
       // Soft feathered irregular ground stain (no circular disc!)
-      const stain = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 7.2), stainMat);
+      const stain = new THREE.Mesh(sharedStainGeo, stainMat);
       stain.rotation.x = -Math.PI / 2;
       stain.rotation.z = idx * 0.8;
       stain.position.y = 0.02;
@@ -2046,7 +2270,7 @@ export class OrchardScene {
       // Exposed knobby roots around trunk base
       for (let r = 0; r < 4; r++) {
         const ra = (r / 4) * Math.PI * 2 + idx * 0.6;
-        const root = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.72, 5), trunkMat);
+        const root = new THREE.Mesh(sharedRootGeo, trunkMat);
         root.position.set(Math.cos(ra) * 0.34, 0.14, Math.sin(ra) * 0.34);
         root.rotation.z = -Math.cos(ra) * 0.95;
         root.rotation.x = Math.sin(ra) * 0.95;
@@ -2065,6 +2289,7 @@ export class OrchardScene {
       trunk.castShadow = true;
       trunk.receiveShadow = true;
       treeGroup.add(trunk);
+      this.occluders.push(trunk);
 
       const canopyGroup = new THREE.Group();
       canopyGroup.position.set(leanX * trunkH, trunkH * 0.92, leanZ * trunkH);
@@ -2490,21 +2715,14 @@ export class OrchardScene {
   }
 
   private rebuildCrateMound(wetCount: number): void {
-    while (this.cratePileGroup.children.length > 0) {
-      this.cratePileGroup.remove(this.cratePileGroup.children[0]);
-    }
-    if (wetCount <= 0) return;
-
-    const visualCount = Math.min(54, wetCount);
-    const geo = new THREE.SphereGeometry(0.088, 6, 5);
-    const matYellow = new THREE.MeshStandardMaterial({ color: 0xf2b705, roughness: 0.48 });
-    const matRed = new THREE.MeshStandardMaterial({ color: 0xd94826, roughness: 0.48 });
+    const visualCount = Math.min(54, Math.max(0, wetCount));
+    this.crateInstancedMesh.count = visualCount;
+    if (visualCount <= 0) return;
 
     // Mound height scales smoothly with wetCount
     const moundPeak = Math.min(0.42, 0.05 + wetCount * 0.007);
 
     for (let i = 0; i < visualCount; i++) {
-      const m = new THREE.Mesh(geo, i % 2 === 0 ? matYellow : matRed);
       const frac = i / Math.max(1, visualCount - 1);
       const u = Math.sin(i * 12.9898) * 0.5;
       const v = Math.cos(i * 78.233) * 0.5;
@@ -2515,49 +2733,42 @@ export class OrchardScene {
       const centerLift = (1 - Math.hypot(rx / 0.52, rz / 0.42) * 0.55) * moundPeak;
       const ry = Math.max(0.03, centerLift + frac * 0.14);
 
-      m.position.set(rx, ry, rz);
-      m.scale.set(1.12, 0.78, 0.92);
-      this.cratePileGroup.add(m);
+      this.scratchDummy.position.set(rx, ry, rz);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1.12, 0.78, 0.92);
+      this.scratchDummy.updateMatrix();
+      this.crateInstancedMesh.setMatrixAt(i, this.scratchDummy.matrix);
     }
+    this.crateInstancedMesh.instanceMatrix.needsUpdate = true;
   }
 
   private rebuildMatSpread(gameState: GameState): void {
-    while (this.matCashewsGroup.children.length > 0) {
-      this.matCashewsGroup.remove(this.matCashewsGroup.children[0]);
-    }
-
-    const total = Math.min(48, gameState.matDryingCount + gameState.matDriedCount);
+    const total = Math.min(48, Math.max(0, gameState.matDryingCount + gameState.matDriedCount));
+    this.matInstancedMesh.count = total;
     if (total <= 0) return;
 
-    const geo = new THREE.SphereGeometry(0.082, 6, 5);
     const p = gameState.matDryingCount > 0 ? gameState.matDryProgress : 1;
+    this.scratchColorB.lerpColors(this.matWetColor, this.matDriedColor, p);
+    this.matInstancedMat.roughness = THREE.MathUtils.lerp(0.32, 0.9, p);
 
-    // Gradually shift drying cashews from glossy wet grey-brown to matte sun-dried tan
-    const wetColor = new THREE.Color(0x6d5c50);
-    const driedColor = new THREE.Color(0xcda66e);
-    const dryingMat = new THREE.MeshStandardMaterial({
-      color: wetColor.clone().lerp(driedColor, p),
-      roughness: THREE.MathUtils.lerp(0.32, 0.9, p),
-      metalness: 0.04
-    });
-    const finishedMat = new THREE.MeshStandardMaterial({
-      color: driedColor,
-      roughness: 0.9,
-      metalness: 0.02
-    });
-
-    const dryingRatio = gameState.matDryingCount / Math.max(1, gameState.matDryingCount + gameState.matDriedCount);
+    const dryingRatio =
+      gameState.matDryingCount / Math.max(1, gameState.matDryingCount + gameState.matDriedCount);
     const dryingVisual = Math.round(total * dryingRatio);
 
     for (let i = 0; i < total; i++) {
       const isDryingPiece = i < dryingVisual;
-      const m = new THREE.Mesh(geo, isDryingPiece ? dryingMat : finishedMat);
       const rx = Math.sin(i * 19.31) * 1.25;
       const rz = Math.cos(i * 43.17) * 0.85;
-      m.position.set(rx, 0.035, rz);
-      m.rotation.y = i * 0.9;
-      m.scale.set(1.18, 0.65, 0.88);
-      this.matCashewsGroup.add(m);
+      this.scratchDummy.position.set(rx, 0.035, rz);
+      this.scratchDummy.rotation.set(0, i * 0.9, 0);
+      this.scratchDummy.scale.set(1.18, 0.65, 0.88);
+      this.scratchDummy.updateMatrix();
+      this.matInstancedMesh.setMatrixAt(i, this.scratchDummy.matrix);
+      this.matInstancedMesh.setColorAt(i, isDryingPiece ? this.scratchColorB : this.matDriedColor);
+    }
+    this.matInstancedMesh.instanceMatrix.needsUpdate = true;
+    if (this.matInstancedMesh.instanceColor) {
+      this.matInstancedMesh.instanceColor.needsUpdate = true;
     }
   }
 
@@ -2606,62 +2817,39 @@ export class OrchardScene {
 
   private updateDaylight(p: number): void {
     const sunAngle = THREE.MathUtils.lerp(0.32, Math.PI - 0.14, p);
-    const sunDir = new THREE.Vector3(
-      Math.cos(sunAngle),
-      Math.sin(sunAngle) * 0.82 + 0.1,
-      -0.38
-    ).normalize();
+    this.scratchSunDir
+      .set(Math.cos(sunAngle), Math.sin(sunAngle) * 0.82 + 0.1, -0.38)
+      .normalize();
 
-    this.sunLight.position.copy(sunDir).multiplyScalar(50);
-    this.skyMat.uniforms.uSunDir.value.copy(sunDir);
+    this.sunLight.position.copy(this.scratchSunDir).multiplyScalar(50);
+    this.skyMat.uniforms.uSunDir.value.copy(this.scratchSunDir);
 
     // Morning -> Afternoon -> Deep Konkan Tangerine-Violet Sunset
-    const morningTop = new THREE.Color(0x58a8eb);
-    const noonTop = new THREE.Color(0x6ab7f5);
-    const sunsetTop = new THREE.Color(0x3a2449);
-
-    const morningHoriz = new THREE.Color(0xf6d5a8);
-    const noonHoriz = new THREE.Color(0xede1bc);
-    const sunsetHoriz = new THREE.Color(0xe86a33);
-
-    const morningFog = new THREE.Color(0xf0d5ae);
-    const noonFog = new THREE.Color(0xeadfc0);
-    const sunsetFog = new THREE.Color(0xc96033);
-
-    const morningSun = new THREE.Color(0xfff3d6);
-    const noonSun = new THREE.Color(0xfff7e2);
-    const sunsetSun = new THREE.Color(0xff8c42);
-
-    const topCol = new THREE.Color();
-    const horizCol = new THREE.Color();
-    const fogCol = new THREE.Color();
-    const sunCol = new THREE.Color();
-
     if (p < 0.45) {
       const t = p / 0.45;
-      topCol.lerpColors(morningTop, noonTop, t);
-      horizCol.lerpColors(morningHoriz, noonHoriz, t);
-      fogCol.lerpColors(morningFog, noonFog, t);
-      sunCol.lerpColors(morningSun, noonSun, t);
+      this.scratchTopCol.lerpColors(this.dlMorningTop, this.dlNoonTop, t);
+      this.scratchHorizCol.lerpColors(this.dlMorningHoriz, this.dlNoonHoriz, t);
+      this.scratchFogCol.lerpColors(this.dlMorningFog, this.dlNoonFog, t);
+      this.scratchSunCol.lerpColors(this.dlMorningSun, this.dlNoonSun, t);
       this.sunLight.intensity = THREE.MathUtils.lerp(2.2, 2.6, t);
       this.hemiLight.intensity = THREE.MathUtils.lerp(0.95, 1.05, t);
     } else {
       const t = (p - 0.45) / 0.55;
-      topCol.lerpColors(noonTop, sunsetTop, t);
-      horizCol.lerpColors(noonHoriz, sunsetHoriz, t);
-      fogCol.lerpColors(noonFog, sunsetFog, t);
-      sunCol.lerpColors(noonSun, sunsetSun, t);
+      this.scratchTopCol.lerpColors(this.dlNoonTop, this.dlSunsetTop, t);
+      this.scratchHorizCol.lerpColors(this.dlNoonHoriz, this.dlSunsetHoriz, t);
+      this.scratchFogCol.lerpColors(this.dlNoonFog, this.dlSunsetFog, t);
+      this.scratchSunCol.lerpColors(this.dlNoonSun, this.dlSunsetSun, t);
       this.sunLight.intensity = THREE.MathUtils.lerp(2.6, 1.65, t);
       this.hemiLight.intensity = THREE.MathUtils.lerp(1.05, 0.72, t);
     }
 
-    this.skyMat.uniforms.uTopColor.value.copy(topCol);
-    this.skyMat.uniforms.uHorizonColor.value.copy(horizCol);
-    this.skyMat.uniforms.uSunColor.value.copy(sunCol);
-    this.sunLight.color.copy(sunCol);
+    this.skyMat.uniforms.uTopColor.value.copy(this.scratchTopCol);
+    this.skyMat.uniforms.uHorizonColor.value.copy(this.scratchHorizCol);
+    this.skyMat.uniforms.uSunColor.value.copy(this.scratchSunCol);
+    this.sunLight.color.copy(this.scratchSunCol);
 
     if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.copy(fogCol);
+      this.scene.fog.color.copy(this.scratchFogCol);
       this.scene.fog.density =
         p > 0.72 ? THREE.MathUtils.lerp(0.008, 0.0125, (p - 0.72) / 0.28) : 0.008;
     }
