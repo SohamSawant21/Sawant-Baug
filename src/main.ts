@@ -108,6 +108,26 @@ const handleInteract = (type: InteractableType) => {
       }
       cashews.flushPendingToBucket();
       const hasAny = gameState.bucketCount + gameState.skewered.length > 0;
+      if (gameState.isNightfall) {
+        if (hasAny) {
+          hud.showToast(
+            'Too dark to sun-dry — dump in crate or weigh your yield at the Gate Scale',
+            'warn'
+          );
+        } else if (gameState.matDriedCount > 0) {
+          hud.showToast(`Sun-dried ready for sale: ${gameState.matDriedCount}`);
+        } else if (gameState.matDryingCount > 0) {
+          hud.showToast(
+            `Too dark to sun-dry — ${gameState.matDryingCount} unfinished cashews will sell at wet rate (₹80/kg)`
+          );
+        } else {
+          hud.showToast(
+            'Too dark to sun-dry — dump in crate or weigh your yield at the Gate Scale',
+            'warn'
+          );
+        }
+        return;
+      }
       if (hasAny && !canDumpAtStation(orchard.matPos)) {
         buckets.triggerRingPulse();
         hud.pulseBucketMarker();
@@ -205,13 +225,12 @@ hud = new HudManager({
     if (startFresh) {
       gameState.resetSave();
       cashews.respawnAll(gameState);
+      controller.resetRuntimeState();
     }
     controller.setPose(0, 11.2, 0, -0.12);
-    controller.requestLock();
+    return controller.requestLock();
   },
-  onResumeGame: () => {
-    controller.requestLock();
-  },
+  onResumeGame: () => controller.requestLock(),
   onReturnToTitle: () => {
     controller.releaseLock();
     hud.openTitleScreen(gameState);
@@ -257,6 +276,8 @@ hud = new HudManager({
   onStartFreshRun: () => {
     gameState.resetSave();
     cashews.respawnAll(gameState);
+    controller.resetRuntimeState();
+    controller.setPose(0, 11.2, 0, -0.12);
     hud.showToast('Started fresh Day 1 harvest!', 'good');
   },
   onToggleMute: () => {
@@ -291,10 +312,14 @@ hud = new HudManager({
     hud.showToast('Dev: Orchard cashews respawned', 'good');
   },
   onDebugResetSave: () => {
+    hud.closeDebugPanel();
+    hud.closeModals();
     gameState.resetSave();
     cashews.respawnAll(gameState);
-    if (hud.activeModal === 'shop') {
-      hud.renderShop(gameState);
+    controller.resetRuntimeState();
+    controller.setPose(0, 11.2, 0, -0.12);
+    if (!controller.isLocked) {
+      hud.openPauseMenu();
     }
     hud.showToast('Dev: Save reset to Day 1', 'warn');
   }
@@ -316,7 +341,11 @@ controller = new FirstPersonController(
     },
     onToast: (msg, tone) => hud.showToast(msg, tone),
     onFloatingPopup: (text, tone) => hud.spawnFloatingPopup(text, tone),
-    onToggleDebug: () => hud.toggleDebugPanel(),
+    onToggleDebug: () => {
+      if (hud.activeModal === null || hud.activeModal === 'pause') {
+        hud.toggleDebugPanel();
+      }
+    },
     onPointerLockChange: (locked) => {
       if (!locked && hud.activeModal === null) {
         hud.openPauseMenu();
@@ -333,7 +362,8 @@ controller = new FirstPersonController(
         hud.showToast('Step complete! Check your Orchard Checklist.', 'good');
       }
     },
-    onPulseBucketMarker: () => hud.pulseBucketMarker()
+    onPulseBucketMarker: () => hud.pulseBucketMarker(),
+    isGameplayActive: () => hud.activeModal === null
   }
 );
 
@@ -347,7 +377,7 @@ window.addEventListener('keydown', unlockAudioOnFirstGesture, true);
 
 canvas.addEventListener('click', () => {
   if (hud.activeModal === null && !controller.isLocked) {
-    controller.requestLock();
+    void controller.requestLock();
   }
 });
 
@@ -382,17 +412,17 @@ function animate(now: number): void {
   const rawDt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
-  if (controller.hitStopTimer > 0) {
-    controller.hitStopTimer -= rawDt;
+  const isTitle = hud.isTitleMode();
+  const isPlaying = hud.activeModal === null && controller.isLocked;
+
+  if (isPlaying && controller.hitStopTimer > 0) {
+    controller.hitStopTimer = Math.max(0, controller.hitStopTimer - rawDt);
     renderer.clear();
     renderer.render(orchard.scene, controller.camera);
     renderer.clearDepth();
     renderer.render(viewModel.scene, viewModel.camera);
     return;
   }
-
-  const isTitle = hud.isTitleMode();
-  const isPlaying = hud.activeModal === null;
 
   if (isPlaying) {
     const { dryCompletedCount, sunsetJustReached } = gameState.tick(rawDt);
@@ -417,15 +447,19 @@ function animate(now: number): void {
     const camY = 4.4 + Math.sin(titleOrbitAngle * 1.4) * 0.5;
     controller.camera.position.set(camX, camY, camZ);
     controller.camera.lookAt(new THREE.Vector3(-1.0, 2.0, 14.0));
-  } else {
+    orchard.update(rawDt, gameState);
+  } else if (isPlaying) {
     moveSpeed = controller.update(rawDt);
+    orchard.update(rawDt, gameState);
+    cashews.update(rawDt);
+    buckets.update(rawDt, gameState);
+    viewModel.update(rawDt, moveSpeed, gameState);
+  } else {
+    orchard.update(0, gameState);
+    viewModel.update(0, 0, gameState);
   }
 
-  orchard.update(rawDt, gameState);
-  cashews.update(rawDt);
-  buckets.update(rawDt, gameState);
-  viewModel.update(rawDt, moveSpeed, gameState);
-  hud.update(rawDt, gameState, controller.currentContext, controller.camera);
+  hud.update(rawDt, gameState, controller.currentContext, controller.camera, isPlaying);
 
   renderer.clear();
   renderer.render(orchard.scene, controller.camera);

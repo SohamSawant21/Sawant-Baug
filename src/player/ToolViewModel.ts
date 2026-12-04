@@ -614,8 +614,13 @@ export class ToolViewModel {
     this.hookShakeTimer = 0.45;
   }
 
-  public triggerFlip(mode: ToolMode): void {
+  public triggerFlip(mode: ToolMode, immediate = false): void {
     this.targetFlipAngle = mode === 'hook' ? Math.PI : 0;
+    if (immediate) {
+      this.currentFlipAngle = this.targetFlipAngle;
+      this.lastSkewerSignature = '';
+      this.lastHandfulSignature = '';
+    }
   }
 
   public triggerBucketPour(): void {

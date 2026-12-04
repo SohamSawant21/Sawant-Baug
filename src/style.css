@@ -88,6 +88,10 @@ body,
   pointer-events: none !important;
 }
 
+#hud-root.is-paused .reticle-popup {
+  animation-play-state: paused;
+}
+
 /* Warm Paper Sheet Base (Tutorial Note, Modals, Dev Panel) */
 .paper-sheet {
   background: var(--paper-bg);

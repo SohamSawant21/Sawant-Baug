@@ -29,8 +29,8 @@ export type ActiveModalType =
   | null;
 
 export interface HudActions {
-  onPlayGame: (startFresh: boolean) => void;
-  onResumeGame: () => void;
+  onPlayGame: (startFresh: boolean) => Promise<boolean>;
+  onResumeGame: () => Promise<boolean>;
   onReturnToTitle: () => void;
   onBuyUpgrade: (def: UpgradeDef) => boolean;
   onStartNextMorning: () => void;
@@ -100,6 +100,7 @@ export class HudManager {
 
   private debugPanelEl!: HTMLElement;
   private pauseModalEl!: HTMLElement;
+  private pauseSubtitleEl!: HTMLElement;
   private howtoModalEl!: HTMLElement;
   private shopModalEl!: HTMLElement;
   private shopBalanceEl!: HTMLElement;
@@ -117,6 +118,8 @@ export class HudManager {
   private hitFlashTimer = 0;
   private markerPulseTimer = 0;
   private debugVisible = false;
+  private isResumingLock = false;
+  private readonly activePopups: { el: HTMLElement; remaining: number }[] = [];
   private howtoReturnTo: 'title' | 'pause' = 'title';
   private lastTutorialSignature = '';
   public activeModal: ActiveModalType = 'title';
@@ -251,7 +254,7 @@ export class HudManager {
           <div class="modal-header">
             <div>
               <h2 class="modal-title">Sawant Baug</h2>
-              <p class="modal-subtitle">Paused — select Resume to return to the orchard.</p>
+              <p class="modal-subtitle" id="pause-subtitle">Paused — select Resume to return to the orchard.</p>
             </div>
           </div>
           <div class="pause-menu-buttons">
@@ -398,6 +401,7 @@ export class HudManager {
 
     this.debugPanelEl = document.getElementById('hud-debug-panel')!;
     this.pauseModalEl = document.getElementById('modal-pause')!;
+    this.pauseSubtitleEl = document.getElementById('pause-subtitle')!;
     this.howtoModalEl = document.getElementById('modal-howto')!;
     this.shopModalEl = document.getElementById('modal-shop')!;
     this.shopBalanceEl = document.getElementById('shop-balance')!;
@@ -413,12 +417,10 @@ export class HudManager {
 
     // Title Screen Buttons
     this.titlePrimaryBtnEl.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onPlayGame(false);
+      void this.startOrResumeFromModal(() => this.actions.onPlayGame(false));
     });
     this.titleNewGameBtnEl.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onPlayGame(true);
+      void this.startOrResumeFromModal(() => this.actions.onPlayGame(true));
     });
     document.getElementById('btn-title-howto')!.addEventListener('click', () => {
       this.openHowToPlay('title');
@@ -426,8 +428,7 @@ export class HudManager {
 
     // Pause Menu Buttons
     document.getElementById('btn-pause-resume')!.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onResumeGame();
+      void this.startOrResumeFromModal(() => this.actions.onResumeGame());
     });
     document.getElementById('btn-pause-howto')!.addEventListener('click', () => {
       this.openHowToPlay('pause');
@@ -459,8 +460,7 @@ export class HudManager {
       if (e.code !== 'Escape' || e.repeat) return;
       if (this.activeModal === 'shop' || this.activeModal === 'scale') {
         e.preventDefault();
-        this.closeModals();
-        this.actions.onResumeGame();
+        void this.startOrResumeFromModal(() => this.actions.onResumeGame());
       } else if (this.activeModal === 'howto') {
         e.preventDefault();
         this.closeHowToPlay();
@@ -472,31 +472,32 @@ export class HudManager {
     });
 
     document.getElementById('btn-close-shop')!.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onResumeGame();
+      void this.startOrResumeFromModal(() => this.actions.onResumeGame());
     });
 
     document.getElementById('btn-scale-back')!.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onResumeGame();
+      void this.startOrResumeFromModal(() => this.actions.onResumeGame());
     });
 
     document.getElementById('btn-next-morning')!.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onStartNextMorning();
-      this.actions.onResumeGame();
+      void this.startOrResumeFromModal(
+        () => this.actions.onResumeGame(),
+        () => this.actions.onStartNextMorning()
+      );
     });
 
     document.getElementById('btn-keep-endless')!.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onKeepPlayingEndless();
-      this.actions.onResumeGame();
+      void this.startOrResumeFromModal(
+        () => this.actions.onResumeGame(),
+        () => this.actions.onKeepPlayingEndless()
+      );
     });
 
     document.getElementById('btn-fresh-run')!.addEventListener('click', () => {
-      this.closeModals();
-      this.actions.onStartFreshRun();
-      this.actions.onResumeGame();
+      void this.startOrResumeFromModal(
+        () => this.actions.onResumeGame(),
+        () => this.actions.onStartFreshRun()
+      );
     });
 
     this.muteBtnEl.addEventListener('click', () => {
@@ -554,7 +555,7 @@ export class HudManager {
     this.titleOverlayEl.classList.add('visible');
   }
 
-  public openPauseMenu(): void {
+  public openPauseMenu(cooldownNote = false): void {
     if (
       this.activeModal === 'title' ||
       this.activeModal === 'howto' ||
@@ -565,7 +566,36 @@ export class HudManager {
       return;
     }
     this.activeModal = 'pause';
+    this.pauseSubtitleEl.textContent = cooldownNote
+      ? 'Click Resume to return to the orchard.'
+      : 'Paused — select Resume to return to the orchard.';
     this.pauseModalEl.classList.add('visible');
+  }
+
+  private async startOrResumeFromModal(
+    attemptLock: () => Promise<boolean>,
+    beforeLock?: () => void
+  ): Promise<void> {
+    if (this.isResumingLock) return;
+    this.isResumingLock = true;
+    try {
+      beforeLock?.();
+      const locked = await attemptLock();
+      if (locked) {
+        this.closeModals();
+      } else {
+        this.root.classList.remove('title-mode');
+        this.titleOverlayEl.classList.remove('visible');
+        this.howtoModalEl.classList.remove('visible');
+        this.shopModalEl.classList.remove('visible');
+        this.scaleModalEl.classList.remove('visible');
+        this.completeModalEl.classList.remove('visible');
+        this.activeModal = null;
+        this.openPauseMenu(true);
+      }
+    } finally {
+      this.isResumingLock = false;
+    }
   }
 
   private closeHowToPlay(): void {
@@ -594,9 +624,7 @@ export class HudManager {
     const jitterX = (Math.random() - 0.5) * 32;
     el.style.marginLeft = `${jitterX.toFixed(0)}px`;
     this.popupLayerEl.appendChild(el);
-    window.setTimeout(() => {
-      el.remove();
-    }, 800);
+    this.activePopups.push({ el, remaining: 0.8 });
   }
 
   public showToast(msg: string, tone: 'normal' | 'warn' | 'good' = 'normal'): void {
@@ -621,6 +649,11 @@ export class HudManager {
   public toggleDebugPanel(): void {
     this.debugVisible = !this.debugVisible;
     this.debugPanelEl.classList.toggle('visible', this.debugVisible);
+  }
+
+  public closeDebugPanel(): void {
+    this.debugVisible = false;
+    this.debugPanelEl.classList.remove('visible');
   }
 
   public openShop(gameState: GameState): void {
@@ -715,9 +748,27 @@ export class HudManager {
       <span class="tally-val tally-total" id="tally-total">₹0</span>
     `;
 
+    const notes: string[] = [];
     if (summary.unStoredCount > 0) {
+      notes.push(
+        `Note: You still have ${summary.unStoredCount} cashew${summary.unStoredCount === 1 ? '' : 's'} in your bucket/nail — go back and dump them at the Verandah Crate to include them today.`
+      );
+    }
+    if (summary.unfinishedMatCount > 0) {
+      notes.push(
+        `Includes ${summary.unfinishedMatCount} unfinished cashew${summary.unfinishedMatCount === 1 ? '' : 's'} from the drying mat at the wet rate (₹${WET_PRICE_PER_KG}/kg).`
+      );
+    }
+
+    if (notes.length > 0) {
       this.scaleReminderEl.style.display = 'block';
-      this.scaleReminderEl.textContent = `Note: You still have ${summary.unStoredCount} cashew${summary.unStoredCount === 1 ? '' : 's'} in your bucket/nail — go back and dump them at the Verandah Crate to include them today.`;
+      this.scaleReminderEl.innerHTML = '';
+      notes.forEach((line, idx) => {
+        const div = document.createElement('div');
+        div.textContent = line;
+        if (idx > 0) div.style.marginTop = '5px';
+        this.scaleReminderEl.appendChild(div);
+      });
     } else {
       this.scaleReminderEl.style.display = 'none';
     }
@@ -801,24 +852,38 @@ export class HudManager {
     dt: number,
     gameState: GameState,
     context: CrosshairContext,
-    camera: THREE.Camera
+    camera: THREE.Camera,
+    isPlaying = true
   ): void {
-    if (this.toastTimer > 0) {
-      this.toastTimer -= dt;
-      if (this.toastTimer <= 0) {
-        this.toastEl.classList.remove('visible');
-      }
-    }
+    this.root.classList.toggle('is-paused', !isPlaying && !this.isTitleMode());
 
-    if (this.hitFlashTimer > 0) {
-      this.hitFlashTimer -= dt;
-      if (this.hitFlashTimer <= 0) {
-        this.hitFlashEl.classList.remove('active');
+    if (isPlaying) {
+      if (this.toastTimer > 0) {
+        this.toastTimer -= dt;
+        if (this.toastTimer <= 0) {
+          this.toastEl.classList.remove('visible');
+        }
       }
-    }
 
-    if (this.markerPulseTimer > 0) {
-      this.markerPulseTimer = Math.max(0, this.markerPulseTimer - dt);
+      if (this.hitFlashTimer > 0) {
+        this.hitFlashTimer -= dt;
+        if (this.hitFlashTimer <= 0) {
+          this.hitFlashEl.classList.remove('active');
+        }
+      }
+
+      if (this.markerPulseTimer > 0) {
+        this.markerPulseTimer = Math.max(0, this.markerPulseTimer - dt);
+      }
+
+      for (let i = this.activePopups.length - 1; i >= 0; i--) {
+        const p = this.activePopups[i];
+        p.remaining -= dt;
+        if (p.remaining <= 0) {
+          p.el.remove();
+          this.activePopups.splice(i, 1);
+        }
+      }
     }
 
     this.dayLabelEl.textContent = `Day ${gameState.day} · ${gameState.timeOfDayLabel}`;
@@ -846,7 +911,9 @@ export class HudManager {
     let verandahText = `Crate: ${gameState.crateWetCount} wet`;
     if (gameState.hasDryingMat) {
       if (gameState.matDryingCount > 0) {
-        verandahText += ` · Mat: drying ${gameState.matDryRemainingSeconds}s`;
+        verandahText += gameState.isNightfall
+          ? ` · Mat: ${gameState.matDryingCount} unfinished`
+          : ` · Mat: drying ${gameState.matDryRemainingSeconds}s`;
       } else {
         verandahText += ` · Mat: ${gameState.matDriedCount} dried`;
       }

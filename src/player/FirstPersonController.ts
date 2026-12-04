@@ -21,6 +21,7 @@ export interface ControllerCallbacks {
   onHitFlash: () => void;
   onTutorialStepComplete: (finishedAll: boolean) => void;
   onPulseBucketMarker: () => void;
+  isGameplayActive: () => boolean;
 }
 
 export class FirstPersonController {
@@ -88,15 +89,23 @@ export class FirstPersonController {
     this.bindEvents();
   }
 
-  public requestLock(): void {
+  public async requestLock(): Promise<boolean> {
     this.sound.unlock();
-    if (document.pointerLockElement !== this.canvas) {
-      try {
-        const res = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-        if (res && typeof res.catch === 'function') {
-          res.catch(() => {});
-        }
-      } catch {}
+    if (document.pointerLockElement === this.canvas) {
+      this.isLocked = true;
+      return true;
+    }
+    try {
+      const maybePromise = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        await maybePromise;
+      }
+      const locked = document.pointerLockElement === this.canvas;
+      this.isLocked = locked;
+      return locked;
+    } catch {
+      this.isLocked = document.pointerLockElement === this.canvas;
+      return false;
     }
   }
 
@@ -113,6 +122,15 @@ export class FirstPersonController {
     this.pitch = pitch;
   }
 
+  public resetRuntimeState(): void {
+    this.autoFlickPendingTimer = -1;
+    this.hitStopTimer = 0;
+    this.pitchKick = 0;
+    this.rollKick = 0;
+    this.fovOffset = 0;
+    this.viewModel.triggerFlip('nail', true);
+  }
+
   private lastNightfallToastTime = 0;
 
   private notifyNightfallLocked(): void {
@@ -126,6 +144,10 @@ export class FirstPersonController {
     }
   }
 
+  private get canProcessGameplayInput(): boolean {
+    return this.isLocked && this.callbacks.isGameplayActive();
+  }
+
   private bindEvents(): void {
     document.addEventListener('pointerlockchange', () => {
       this.isLocked = document.pointerLockElement === this.canvas;
@@ -136,7 +158,7 @@ export class FirstPersonController {
     });
 
     window.addEventListener('mousemove', (e) => {
-      if (!this.isLocked) return;
+      if (!this.canProcessGameplayInput) return;
       const sens = 0.0021;
       this.yaw -= e.movementX * sens;
       this.pitch -= e.movementY * sens;
@@ -156,7 +178,7 @@ export class FirstPersonController {
         return;
       }
 
-      if (!this.isLocked) return;
+      if (!this.canProcessGameplayInput) return;
 
       this.keys.add(e.code);
       if (e.repeat) return;
@@ -172,6 +194,9 @@ export class FirstPersonController {
       } else if (e.code === 'KeyQ') {
         if (this.gameState.hasBambooStick && this.gameState.hasBranchHook) {
           this.gameState.toolMode = this.gameState.toolMode === 'nail' ? 'hook' : 'nail';
+          if (this.gameState.toolMode === 'hook') {
+            this.autoFlickPendingTimer = -1;
+          }
           this.viewModel.triggerFlip(this.gameState.toolMode);
           this.sound.playFlipTool();
           this.callbacks.onToast(
@@ -200,7 +225,9 @@ export class FirstPersonController {
           this.performFlickToBasket();
         }
       } else if (e.code === 'KeyF') {
-        if (this.gameState.hasBambooStick && this.gameState.skewered.length > 0) {
+        if (this.gameState.isNailClogged) {
+          this.tryCleanRottenClog();
+        } else if (this.gameState.hasBambooStick && this.gameState.skewered.length > 0) {
           this.performFlickToBasket();
         }
       }
@@ -211,7 +238,7 @@ export class FirstPersonController {
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
-      if (!this.isLocked) return;
+      if (!this.canProcessGameplayInput || this.hitStopTimer > 0) return;
       if (e.button === 0) {
         this.handlePrimaryAction();
       } else if (e.button === 2) {
@@ -318,6 +345,8 @@ export class FirstPersonController {
 
   private performFlickToBasket(): void {
     this.autoFlickPendingTimer = -1;
+    if (this.hitStopTimer > 0) return;
+    if (this.gameState.toolMode !== 'nail') return;
     if (this.gameState.skewered.length === 0) return;
 
     if (this.gameState.remainingBucketSpace <= 0) {
@@ -372,6 +401,7 @@ export class FirstPersonController {
   }
 
   private handleSecondaryAction(): void {
+    if (this.hitStopTimer > 0) return;
     if (!this.gameState.hasBambooStick) return;
 
     if (this.gameState.isNailClogged) {
@@ -385,6 +415,7 @@ export class FirstPersonController {
   }
 
   private handlePrimaryAction(): void {
+    if (this.hitStopTimer > 0) return;
     if (this.gameState.isNightfall) {
       this.notifyNightfallLocked();
       return;
@@ -534,12 +565,13 @@ export class FirstPersonController {
 
     this.viewModel.triggerJab(this.gameState.jabSpeedMultiplier);
 
-    let hit = this.raycastCashew(this.gameState.reachDistance);
+    const maxUnoccluded = this.getMaxUnoccludedDistance(this.gameState.reachDistance);
+    let hit = this.raycastCashew(this.gameState.reachDistance, maxUnoccluded);
     if ((!hit || hit.part === 'nut') && this.gameState.hasMagnetAssist) {
       this.raycaster.setFromCamera(this.centerNDC, this.camera);
       const assisted = this.cashews.findNearbyRipeBonda(
         this.raycaster.ray,
-        this.gameState.reachDistance
+        maxUnoccluded
       );
       if (assisted && (!hit || hit.part === 'nut')) {
         hit = { cashewId: assisted.id, part: 'bonda', point: assisted.group.position.clone() };
@@ -593,9 +625,14 @@ export class FirstPersonController {
       this.callbacks.onFloatingPopup(`${newCount}×`, 'gold');
     }
 
+    const bucketTotal =
+      this.gameState.bucketCount +
+      this.gameState.pendingBucketCount +
+      this.gameState.skewered.length;
     if (
       this.gameState.hasAutoFlick &&
-      this.gameState.skewered.length >= this.gameState.nailCapacity
+      (this.gameState.skewered.length >= this.gameState.nailCapacity ||
+        bucketTotal >= this.gameState.carryCapacity)
     ) {
       this.autoFlickPendingTimer = 0.14;
     }
@@ -783,6 +820,13 @@ export class FirstPersonController {
         return '[E] Workbench Shop';
       case 'mat':
         if (!this.gameState.hasDryingMat) return 'Mat Locked (Shop)';
+        if (this.gameState.isNightfall) {
+          if (hasHarvest) return 'Too dark to sun-dry';
+          if (this.gameState.matDryingCount > 0) {
+            return `Mat (${this.gameState.matDryingCount} unfinished · wet rate)`;
+          }
+          return `Mat (${this.gameState.matDriedCount} dried)`;
+        }
         if (hasHarvest) {
           if (
             this.gameState.bucketState === 'placed' &&
@@ -833,7 +877,7 @@ export class FirstPersonController {
     this.eyeHeight = THREE.MathUtils.lerp(this.eyeHeight, targetEye, Math.min(1, dt * 11));
 
     let moveSpeed = 0;
-    if (this.isLocked) {
+    if (this.canProcessGameplayInput) {
       const forward = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
       const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
 

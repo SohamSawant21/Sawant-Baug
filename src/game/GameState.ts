@@ -127,6 +127,7 @@ export interface DaySaleSummary {
   day: number;
   wetCount: number;
   driedCount: number;
+  unfinishedMatCount: number;
   wetKg: number;
   driedKg: number;
   totalKg: number;
@@ -302,7 +303,7 @@ export class GameState {
   }
 
   public get sellableCashewsCount(): number {
-    return this.crateWetCount + this.matDriedCount;
+    return this.crateWetCount + this.matDryingCount + this.matDriedCount;
   }
 
   public get unStoredCashewsCount(): number {
@@ -412,7 +413,7 @@ export class GameState {
       }
     }
 
-    if (this.matDryingCount > 0) {
+    if (!this.isNightfall && this.matDryingCount > 0) {
       this.matDryElapsed += dt;
       if (this.matDryElapsed >= DRY_DURATION_SECONDS) {
         dryCompletedCount = this.matDryingCount;
@@ -506,7 +507,7 @@ export class GameState {
    * Dumps bucket onto the Sun-Drying Mat. Returns count dumped.
    */
   public dumpToMat(): number {
-    if (!this.hasDryingMat) return 0;
+    if (!this.hasDryingMat || this.isNightfall) return 0;
     if (this.skewered.length > 0) {
       const moved = Math.min(this.skewered.length, Math.max(0, this.carryCapacity - this.bucketCount));
       const popped = this.skewered.splice(0, moved);
@@ -535,7 +536,8 @@ export class GameState {
    * Non-destructive preview of today's Verandah & Drying Mat yield for the Kanta ledger.
    */
   public previewEveningSale(): DaySaleSummary {
-    const wetCount = this.crateWetCount;
+    const unfinishedMatCount = this.matDryingCount;
+    const wetCount = this.crateWetCount + unfinishedMatCount;
     const driedCount = this.matDriedCount;
 
     const wetKg = wetCount / CASHEWS_PER_KG;
@@ -550,6 +552,7 @@ export class GameState {
       day: this.day,
       wetCount,
       driedCount,
+      unfinishedMatCount,
       wetKg,
       driedKg,
       totalKg,
@@ -694,6 +697,14 @@ export class GameState {
       this.bucketCashews = [];
       this.pendingBucketCount = 0;
       this.isNightfall = false;
+      if (
+        !this.tutorialCompleted &&
+        this.tutorialStep === 2 &&
+        this.balance === 0 &&
+        this.crateWetCount === 0
+      ) {
+        this.tutorialStep = 1;
+      }
     } catch {
       this.hasSavedGame = false;
     }
