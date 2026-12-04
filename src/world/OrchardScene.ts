@@ -57,6 +57,7 @@ export class OrchardScene {
   private dustMotes!: THREE.Points;
   private dustBaseY!: Float32Array;
   private palmSways: PalmSway[] = [];
+  private readonly interiorBoulderSpots: THREE.Vector3[] = [];
   private seaMesh!: THREE.Mesh;
   private seaTex!: THREE.CanvasTexture;
 
@@ -356,6 +357,130 @@ export class OrchardScene {
     return tex;
   }
 
+  /**
+   * Warm sun-baked Konkan limewash cream (#F2E4CC) plaster albedo + subtle roughness map
+   * so shaded house walls read warm rather than flat cool grey.
+   */
+  private createLimewashPlasterTextures(): {
+    map: THREE.CanvasTexture;
+    roughnessMap: THREE.CanvasTexture;
+  } {
+    const size = 256;
+    const albedoCanvas = document.createElement('canvas');
+    albedoCanvas.width = size;
+    albedoCanvas.height = size;
+    const ctx = albedoCanvas.getContext('2d')!;
+
+    ctx.fillStyle = '#F2E4CC';
+    ctx.fillRect(0, 0, size, size);
+
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = size;
+    roughCanvas.height = size;
+    const rCtx = roughCanvas.getContext('2d')!;
+    rCtx.fillStyle = 'rgb(222, 222, 222)';
+    rCtx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 900; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      const w = 6 + Math.random() * 22;
+      const h = 3 + Math.random() * 12;
+      const tone = Math.random();
+      if (tone < 0.38) {
+        ctx.fillStyle = 'rgba(234, 215, 183, 0.24)';
+      } else if (tone < 0.72) {
+        ctx.fillStyle = 'rgba(248, 238, 220, 0.22)';
+      } else {
+        ctx.fillStyle = 'rgba(222, 196, 158, 0.16)';
+      }
+      ctx.fillRect(x, y, w, h);
+
+      const rv = Math.floor(202 + Math.random() * 44);
+      rCtx.fillStyle = `rgba(${rv}, ${rv}, ${rv}, 0.28)`;
+      rCtx.fillRect(x, y, w * 0.85, h * 0.85);
+    }
+
+    // Fine mineral limewash speckles
+    for (let i = 0; i < 420; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      ctx.fillStyle = Math.random() > 0.5 ? 'rgba(210, 182, 142, 0.22)' : 'rgba(252, 244, 228, 0.24)';
+      ctx.fillRect(x, y, 2, 2);
+    }
+
+    const map = new THREE.CanvasTexture(albedoCanvas);
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(3, 2);
+    map.colorSpace = THREE.SRGBColorSpace;
+
+    const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+    roughnessMap.wrapS = THREE.RepeatWrapping;
+    roughnessMap.wrapT = THREE.RepeatWrapping;
+    roughnessMap.repeat.set(3, 2);
+
+    return { map, roughnessMap };
+  }
+
+  /**
+   * Soft feathered packed-earth footpath texture in warm dusty ochre (#B66242).
+   */
+  private createFootpathTexture(): THREE.CanvasTexture {
+    const w = 256;
+    const h = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = '#B66242';
+    ctx.fillRect(0, 0, w, h);
+
+    // Warm compacted soil grain & pebble flecks
+    for (let i = 0; i < 3200; i++) {
+      const x = Math.random() * w;
+      const y = Math.random() * h;
+      const r = 1 + Math.random() * 4;
+      const shade = Math.random();
+      if (shade < 0.42) {
+        ctx.fillStyle = 'rgba(196, 114, 78, 0.34)';
+      } else if (shade < 0.78) {
+        ctx.fillStyle = 'rgba(164, 84, 54, 0.28)';
+      } else {
+        ctx.fillStyle = 'rgba(212, 140, 96, 0.22)';
+      }
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Softly feather lateral edges (u = 0, 1) and both end tips (v = 0, 1)
+    ctx.globalCompositeOperation = 'destination-in';
+
+    const horizMask = ctx.createLinearGradient(0, 0, w, 0);
+    horizMask.addColorStop(0, 'rgba(0,0,0,0)');
+    horizMask.addColorStop(0.24, 'rgba(0,0,0,0.72)');
+    horizMask.addColorStop(0.5, 'rgba(0,0,0,0.92)');
+    horizMask.addColorStop(0.76, 'rgba(0,0,0,0.72)');
+    horizMask.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = horizMask;
+    ctx.fillRect(0, 0, w, h);
+
+    const vertMask = ctx.createLinearGradient(0, 0, 0, h);
+    vertMask.addColorStop(0, 'rgba(0,0,0,0)');
+    vertMask.addColorStop(0.1, 'rgba(0,0,0,1)');
+    vertMask.addColorStop(0.9, 'rgba(0,0,0,1)');
+    vertMask.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = vertMask;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.globalCompositeOperation = 'source-over';
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   private createWovenMatTexture(): THREE.CanvasTexture {
     const size = 256;
     const canvas = document.createElement('canvas');
@@ -567,9 +692,10 @@ export class OrchardScene {
     const normals = extGeo.attributes.normal;
     const colors: number[] = [];
     const colLaterite = new THREE.Color(0x9b472e);
-    const colGoldGrass = new THREE.Color(0x8a8442);
-    const colFoliageA = new THREE.Color(0x3a6331);
-    const colFoliageB = new THREE.Color(0x2e5229);
+    const colSlopeGreen = new THREE.Color(0x5f7d42);
+    const colHillGreen = new THREE.Color(0x4b6e38);
+    const colDeepForest = new THREE.Color(0x3a5b2e);
+    const colFarRidge = new THREE.Color(0x6c897b);
     const colSand = new THREE.Color(0xc7a57b);
     const tmpCol = new THREE.Color();
 
@@ -584,21 +710,32 @@ export class OrchardScene {
         tmpCol.copy(colSand);
         if (y < -4.2) tmpCol.lerp(colLaterite, 0.25);
       } else {
-        const grassMix = THREE.MathUtils.smoothstep(y, 1.2, 7.5);
-        const greenMix = THREE.MathUtils.smoothstep(y, 6.5, 16.5);
-        tmpCol.lerpColors(colLaterite, colGoldGrass, grassMix);
-        tmpCol.lerp(colFoliageA, greenMix * 0.85);
-        if (y > 19) {
-          tmpCol.lerp(colFoliageB, THREE.MathUtils.smoothstep(y, 19, 30));
-        }
-        if (slope > 0.12) {
-          tmpCol.lerp(colLaterite, THREE.MathUtils.clamp((slope - 0.12) * 2.6, 0, 0.65));
+        const slopeGrassMix = THREE.MathUtils.smoothstep(y, 0.5, 4.8);
+        const lushMix = THREE.MathUtils.smoothstep(y, 4.0, 12.5);
+        const deepMix = THREE.MathUtils.smoothstep(y, 13.0, 24.0);
+
+        tmpCol.lerpColors(colLaterite, colSlopeGreen, slopeGrassMix);
+        tmpCol.lerp(colHillGreen, lushMix * 0.9);
+        tmpCol.lerp(colDeepForest, deepMix * 0.65);
+
+        if (slope > 0.16 && y < 11) {
+          const rockWeight =
+            THREE.MathUtils.clamp((slope - 0.16) * 1.4, 0, 0.3) *
+            (1 - THREE.MathUtils.smoothstep(y, 5, 11));
+          tmpCol.lerp(colLaterite, rockWeight);
         }
         if (z < -34 && y < -1.1) {
           tmpCol.lerp(colSand, THREE.MathUtils.smoothstep(y, -1.1, -2.4));
         }
-        const patch = Math.sin(x * 0.05) * Math.cos(z * 0.05) * 0.05;
+        const patch = Math.sin(x * 0.05) * Math.cos(z * 0.05) * 0.04;
         tmpCol.offsetHSL(0, 0, patch);
+
+        // Soft atmospheric misty green-blue tint on the farthest Konkan peaks
+        const dist = Math.hypot(x, z);
+        const farRidgeMix =
+          THREE.MathUtils.smoothstep(dist, 95, 205) *
+          THREE.MathUtils.smoothstep(y, 7.5, 21.0);
+        tmpCol.lerp(colFarRidge, farRidgeMix * 0.72);
       }
       colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
     }
@@ -855,7 +992,7 @@ export class OrchardScene {
     }
 
     // 2. Small distant Konkan village houses (ghars) nestled cleanly on terrain pads
-    const creamMat = new THREE.MeshStandardMaterial({ color: 0xefe2c8, roughness: 0.88 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf2e4cc, roughness: 0.88 });
     const plinthMat = new THREE.MeshStandardMaterial({ color: 0x7a3423, roughness: 0.92 });
     const roofTileMat = new THREE.MeshStandardMaterial({ color: 0xb5492b, roughness: 0.78 });
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x553620, roughness: 0.85 });
@@ -1071,7 +1208,14 @@ export class OrchardScene {
 
   private buildVerandahAndCourtyard(): void {
     const plinthMat = new THREE.MeshStandardMaterial({ color: 0x7a3222, roughness: 0.9 });
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xefe4ce, roughness: 0.86 });
+    const plasterTex = this.createLimewashPlasterTextures();
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: plasterTex.map,
+      roughnessMap: plasterTex.roughnessMap,
+      roughness: 0.92,
+      metalness: 0.0
+    });
+    const skirtingMat = new THREE.MeshStandardMaterial({ color: 0x8f3926, roughness: 0.78 });
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.8 });
     const shutterMat = new THREE.MeshStandardMaterial({ color: 0x452b18, roughness: 0.78 });
     const tileTex = this.createTerracottaTileTexture();
@@ -1119,6 +1263,24 @@ export class OrchardScene {
     rightWall.castShadow = true;
     rightWall.receiveShadow = true;
     houseGroup.add(rightWall);
+
+    // 0.38m-tall red-oxide / terracotta skirting band (#8F3926) wrapped flush above the plinth
+    const skirtH = 0.38;
+    const skirtY = 0.36 + skirtH / 2;
+    const addSkirting = (w: number, d: number, x: number, z: number) => {
+      const band = new THREE.Mesh(new THREE.BoxGeometry(w, skirtH, d), skirtingMat);
+      band.position.set(x, skirtY, z);
+      band.castShadow = true;
+      band.receiveShadow = true;
+      houseGroup.add(band);
+    };
+    // Front skirting split cleanly around the front doorway (x: -2.175..-0.425)
+    addSkirting(4.25, 0.03, -4.295, 0.195);
+    addSkirting(6.85, 0.03, 2.995, 0.195);
+    // Back, left, and right exterior walls
+    addSkirting(12.84, 0.03, 0, 6.505);
+    addSkirting(0.03, 6.34, -6.405, 3.35);
+    addSkirting(0.03, 6.34, 6.405, 3.35);
 
     // Recessed wooden double front door with frame
     const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.75, 2.35, 0.14), woodMat);
@@ -1228,9 +1390,20 @@ export class OrchardScene {
       houseGroup.add(rafter);
     }
 
+    // Konkan Verandah Details: terracotta clay water pot (matka) on verandah plinth corner
+    // and neat split firewood stack against the shaded west side wall
+    this.addVerandahProps(houseGroup, woodMat, skirtingMat);
+
     this.scene.add(houseGroup);
     // Solid AABB collision covering all 4 walls and verandah plinth
     this.boxColliders.push({ minX: -8.9, maxX: 4.5, minZ: 16.3, maxZ: 25.6 });
+    // Tight collider for the firewood stack tucked against the west side wall
+    this.boxColliders.push({ minX: -9.35, maxX: -8.75, minZ: 19.35, maxZ: 20.75 });
+
+    // Courtyard homestead details: Tulsi Vrindavan, subtle worn footpath & perimeter laterite boulders
+    this.buildTulsiVrindavan(wallMat, skirtingMat);
+    this.buildCourtyardFootpath();
+    this.buildInteriorLateriteBoulders();
 
     // 1. Harvest Drop-Off Crate with physical growing mound
     const crateGroup = new THREE.Group();
@@ -1470,6 +1643,356 @@ export class OrchardScene {
     this.scene.add(this.tutorialMarkerGroup);
   }
 
+  private addVerandahProps(
+    houseGroup: THREE.Group,
+    woodMat: THREE.Material,
+    terracottaMat: THREE.Material
+  ): void {
+    // 1. Terracotta clay water pot (matka) on the front-east corner of the verandah plinth
+    const matkaGroup = new THREE.Group();
+    matkaGroup.position.set(6.12, 0.36, -2.14);
+
+    const standMat = new THREE.MeshStandardMaterial({ color: 0x8f6b3e, roughness: 0.92 });
+    const stand = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.032, 7, 16), standMat);
+    stand.rotation.x = Math.PI / 2;
+    stand.position.y = 0.03;
+    stand.castShadow = true;
+    matkaGroup.add(stand);
+
+    const matkaProfile = [
+      new THREE.Vector2(0.001, 0.0),
+      new THREE.Vector2(0.11, 0.02),
+      new THREE.Vector2(0.195, 0.13),
+      new THREE.Vector2(0.21, 0.24),
+      new THREE.Vector2(0.16, 0.35),
+      new THREE.Vector2(0.095, 0.41),
+      new THREE.Vector2(0.125, 0.45),
+      new THREE.Vector2(0.105, 0.45)
+    ];
+    const clayMat = new THREE.MeshStandardMaterial({ color: 0xa64b32, roughness: 0.74 });
+    const matkaBody = new THREE.Mesh(new THREE.LatheGeometry(matkaProfile, 14), clayMat);
+    matkaBody.position.y = 0.02;
+    matkaBody.castShadow = true;
+    matkaBody.receiveShadow = true;
+    matkaGroup.add(matkaBody);
+
+    const lid = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.085, 0.06, 12),
+      new THREE.MeshStandardMaterial({ color: 0xd4a442, metalness: 0.62, roughness: 0.36 })
+    );
+    lid.position.y = 0.48;
+    lid.castShadow = true;
+    matkaGroup.add(lid);
+    houseGroup.add(matkaGroup);
+
+    // 2. Neat stack of split firewood tucked against the shaded west side wall of the house
+    const woodStack = new THREE.Group();
+    woodStack.position.set(-6.82, 0, 1.25);
+
+    const splitBarkMat = new THREE.MeshStandardMaterial({ color: 0x56351f, roughness: 0.92, flatShading: true });
+    const splitHeartMat = new THREE.MeshStandardMaterial({ color: 0xc2935e, roughness: 0.85 });
+    const logGeo = new THREE.CylinderGeometry(0.082, 0.092, 0.82, 6);
+    logGeo.rotateX(Math.PI / 2);
+
+    const rows = [
+      { count: 4, y: 0.075, xStart: -0.22 },
+      { count: 3, y: 0.195, xStart: -0.15 },
+      { count: 2, y: 0.31, xStart: -0.08 }
+    ];
+    let logIdx = 0;
+    for (const row of rows) {
+      for (let i = 0; i < row.count; i++) {
+        const log = new THREE.Mesh(logGeo, logIdx % 3 === 0 ? splitHeartMat : splitBarkMat);
+        log.position.set(
+          row.xStart + i * 0.145 + (logIdx % 2 === 0 ? 0.008 : -0.008),
+          row.y,
+          ((logIdx % 3) - 1) * 0.025
+        );
+        log.scale.set(1.08, 0.78, 1);
+        log.rotation.z = ((logIdx % 5) - 2) * 0.08;
+        log.castShadow = true;
+        log.receiveShadow = true;
+        woodStack.add(log);
+        logIdx++;
+      }
+    }
+
+    // Small chopping stump beside the firewood stack
+    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.32, 7), woodMat);
+    stump.position.set(-0.04, 0.16, -0.58);
+    stump.castShadow = true;
+    stump.receiveShadow = true;
+    woodStack.add(stump);
+
+    const stumpTop = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.02, 7), splitHeartMat);
+    stumpTop.position.set(-0.04, 0.32, -0.58);
+    woodStack.add(stumpTop);
+
+    // Subtle terracotta rain-splash curb stone beside the stack
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.85), terracottaMat);
+    curb.position.set(-0.34, 0.04, 0.0);
+    curb.receiveShadow = true;
+    woodStack.add(curb);
+
+    houseGroup.add(woodStack);
+  }
+
+  private buildTulsiVrindavan(wallMat: THREE.Material, terracottaMat: THREE.Material): void {
+    const tulsi = new THREE.Group();
+    tulsi.position.set(-6.8, 0, 15.2);
+
+    const baseStep = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.14, 0.9), terracottaMat);
+    baseStep.position.y = 0.07;
+    baseStep.castShadow = true;
+    baseStep.receiveShadow = true;
+    tulsi.add(baseStep);
+
+    const midStep = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.14, 0.72), wallMat);
+    midStep.position.y = 0.21;
+    midStep.castShadow = true;
+    midStep.receiveShadow = true;
+    tulsi.add(midStep);
+
+    const pedestal = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.56, 0.54), wallMat);
+    pedestal.position.y = 0.56;
+    pedestal.castShadow = true;
+    pedestal.receiveShadow = true;
+    tulsi.add(pedestal);
+
+    const crown = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.12, 0.64), terracottaMat);
+    crown.position.y = 0.9;
+    crown.castShadow = true;
+    crown.receiveShadow = true;
+    tulsi.add(crown);
+
+    // Tiny front diya niche facing the courtyard
+    const nicheBack = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.18, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0x3b1f16, roughness: 0.95 })
+    );
+    nicheBack.position.set(0, 0.62, -0.265);
+    tulsi.add(nicheBack);
+
+    const diya = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.025, 0.03, 7),
+      new THREE.MeshStandardMaterial({ color: 0xb85032, roughness: 0.75 })
+    );
+    diya.position.set(0, 0.545, -0.28);
+    tulsi.add(diya);
+
+    const soil = new THREE.Mesh(
+      new THREE.BoxGeometry(0.44, 0.05, 0.44),
+      new THREE.MeshStandardMaterial({ color: 0x4a2b1a, roughness: 0.96 })
+    );
+    soil.position.y = 0.95;
+    tulsi.add(soil);
+
+    // Leafy green Tulsi bush
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x5c4228, roughness: 0.9 });
+    const leafMats = [
+      new THREE.MeshStandardMaterial({ color: 0x3d7a32, roughness: 0.82, flatShading: true }),
+      new THREE.MeshStandardMaterial({ color: 0x4e8f3b, roughness: 0.8, flatShading: true }),
+      new THREE.MeshStandardMaterial({ color: 0x62a344, roughness: 0.78, flatShading: true })
+    ];
+
+    for (let s = 0; s < 5; s++) {
+      const ang = (s / 5) * Math.PI * 2 + 0.3;
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.018, 0.24, 5), stemMat);
+      stem.position.set(Math.cos(ang) * 0.05, 1.07, Math.sin(ang) * 0.05);
+      stem.rotation.set(Math.sin(ang) * 0.25, 0, -Math.cos(ang) * 0.25);
+      tulsi.add(stem);
+    }
+
+    const leafClusterOffsets: [number, number, number, number][] = [
+      [0, 1.24, 0, 0.13],
+      [-0.1, 1.15, 0.06, 0.11],
+      [0.11, 1.16, 0.04, 0.11],
+      [0.03, 1.14, -0.1, 0.11],
+      [-0.07, 1.13, -0.07, 0.1],
+      [0.07, 1.22, -0.05, 0.09],
+      [-0.05, 1.23, 0.07, 0.09],
+      [0, 1.32, 0.01, 0.08]
+    ];
+    leafClusterOffsets.forEach(([lx, ly, lz, rad], idx) => {
+      const sprig = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(rad, 0),
+        leafMats[idx % leafMats.length]
+      );
+      sprig.position.set(lx, ly, lz);
+      sprig.scale.set(1.1, 0.88, 1.1);
+      sprig.castShadow = true;
+      tulsi.add(sprig);
+    });
+
+    this.scene.add(tulsi);
+    this.boxColliders.push({ minX: -7.32, maxX: -6.28, minZ: 14.68, maxZ: 15.72 });
+  }
+
+  private buildCourtyardFootpath(): void {
+    const pathTex = this.createFootpathTexture();
+    const pathMat = new THREE.MeshStandardMaterial({
+      map: pathTex,
+      transparent: true,
+      roughness: 0.95,
+      metalness: 0.0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
+
+    const getSurfaceY = (x: number, z: number): number => {
+      const inCourt = x >= -7.25 && x <= 12.25 && z >= 11.9 && z <= 21.1;
+      return Math.max(this.getTerrainHeight(x, z), inCourt ? 0.04 : 0) + 0.008;
+    };
+
+    const addPathRibbon = (points: THREE.Vector3[], halfWidth: number, steps: number) => {
+      const curve = new THREE.CatmullRomCurve3(points);
+      const crossSamples = 5;
+      const positions: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const center = curve.getPointAt(t);
+        const tangent = curve.getTangentAt(t);
+        // Perpendicular XZ vector
+        const nx = -tangent.z;
+        const nz = tangent.x;
+        const nLen = Math.hypot(nx, nz) || 1;
+        const px = nx / nLen;
+        const pz = nz / nLen;
+
+        for (let j = 0; j < crossSamples; j++) {
+          const u = j / (crossSamples - 1);
+          const lateral = (u - 0.5) * 2 * halfWidth;
+          const vx = center.x + px * lateral;
+          const vz = center.z + pz * lateral;
+          const vy = getSurfaceY(vx, vz);
+          positions.push(vx, vy, vz);
+          uvs.push(u, t);
+        }
+      }
+
+      for (let i = 0; i < steps; i++) {
+        for (let j = 0; j < crossSamples - 1; j++) {
+          const a = i * crossSamples + j;
+          const b = a + 1;
+          const c = (i + 1) * crossSamples + j;
+          const d = c + 1;
+          indices.push(a, c, b);
+          indices.push(b, c, d);
+        }
+      }
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+
+      const mesh = new THREE.Mesh(geo, pathMat);
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+    };
+
+    // Main curved footpath from verandah steps to Gate Scale (Kanta) and out toward the lane
+    addPathRibbon(
+      [
+        new THREE.Vector3(-2.2, 0, 16.0),
+        new THREE.Vector3(-1.6, 0, 13.5),
+        new THREE.Vector3(2.0, 0, 12.4),
+        new THREE.Vector3(6.8, 0, 12.9),
+        new THREE.Vector3(10.5, 0, 15.5),
+        new THREE.Vector3(10.8, 0, 18.2),
+        new THREE.Vector3(10.8, 0, 21.3)
+      ],
+      0.88,
+      44
+    );
+
+    // Subtle worn footpath branching into the orchard between the front cashew trees
+    addPathRibbon(
+      [
+        new THREE.Vector3(0.2, 0, 12.6),
+        new THREE.Vector3(-2.2, 0, 9.6),
+        new THREE.Vector3(-5.0, 0, 5.2),
+        new THREE.Vector3(-6.0, 0, 1.4)
+      ],
+      0.66,
+      30
+    );
+
+    addPathRibbon(
+      [
+        new THREE.Vector3(2.8, 0, 12.5),
+        new THREE.Vector3(2.7, 0, 8.6),
+        new THREE.Vector3(2.5, 0, 4.2)
+      ],
+      0.6,
+      24
+    );
+  }
+
+  private buildInteriorLateriteBoulders(): void {
+    const jambhaMatA = new THREE.MeshStandardMaterial({
+      color: 0x7d3423,
+      roughness: 0.94,
+      flatShading: true
+    });
+    const jambhaMatB = new THREE.MeshStandardMaterial({
+      color: 0x662b1e,
+      roughness: 0.95,
+      flatShading: true
+    });
+
+    // 10 weathered jambha stone clusters tucked along interior boundary walls & corners,
+    // well clear of fallen cashew spawn zones beneath canopies.
+    const clusterCoords: [number, number][] = [
+      [-24.6, -25.4],
+      [-13.0, -25.6],
+      [13.5, -25.6],
+      [24.5, -25.2],
+      [-24.8, -11.0],
+      [-24.8, 10.5],
+      [-24.4, 20.1],
+      [24.8, -9.5],
+      [24.8, 12.0],
+      [24.3, 20.1]
+    ];
+
+    clusterCoords.forEach(([cx, cz], idx) => {
+      const baseY = this.getTerrainHeight(cx, cz);
+      this.interiorBoulderSpots.push(new THREE.Vector3(cx, baseY, cz));
+
+      const cluster = new THREE.Group();
+      cluster.position.set(cx, baseY, cz);
+
+      const stoneCount = 2 + (idx % 3); // 2..4 stones per cluster
+      for (let s = 0; s < stoneCount; s++) {
+        const rad = s === 0 ? 0.34 + (idx % 2) * 0.08 : 0.18 + ((idx + s) % 3) * 0.06;
+        const ang = (s / stoneCount) * Math.PI * 2 + idx * 0.9;
+        const dist = s === 0 ? 0 : 0.32 + s * 0.08;
+        const sx = Math.cos(ang) * dist;
+        const sz = Math.sin(ang) * dist;
+        const stone = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(rad, 0),
+          (idx + s) % 2 === 0 ? jambhaMatA : jambhaMatB
+        );
+        stone.position.set(sx, rad * 0.35 - 0.06, sz);
+        stone.scale.set(1.25, 0.7, 1.05);
+        stone.rotation.set(idx * 0.5 + s, ang, s * 0.4);
+        stone.castShadow = true;
+        stone.receiveShadow = true;
+        cluster.add(stone);
+      }
+
+      this.scene.add(cluster);
+      this.circleColliders.push({ x: cx, z: cz, radius: 0.62 });
+    });
+  }
+
   private buildTrees(): void {
     const positions: [number, number][] = [
       [-18, 4],
@@ -1613,6 +2136,53 @@ export class OrchardScene {
     });
   }
 
+  /**
+   * Builds a single multi-blade Konkan grass tuft geometry (5 thin, tapered,
+   * outward-splayed blades merged together) normalized to height ~1.0m.
+   */
+  private createGrassTuftGeometry(): THREE.BufferGeometry {
+    const positions: number[] = [];
+    const indices: number[] = [];
+    const bladeCount = 5;
+
+    for (let b = 0; b < bladeCount; b++) {
+      const az = (b / bladeCount) * Math.PI * 2 + (b % 2) * 0.28;
+      const r0 = 0.018 + (b % 2) * 0.014;
+      const h = 0.78 + (b % 3) * 0.11;
+      const splay = 0.12 + (b % 3) * 0.045;
+      const w0 = 0.032;
+      const w1 = 0.02;
+
+      const rx = Math.cos(az);
+      const rz = Math.sin(az);
+      const tx = -rz;
+      const tz = rx;
+
+      const baseIdx = positions.length / 3;
+      const rMid = r0 + splay * 0.42;
+      const rTip = r0 + splay;
+
+      // v0, v1: base
+      positions.push(rx * r0 - tx * w0, 0, rz * r0 - tz * w0);
+      positions.push(rx * r0 + tx * w0, 0, rz * r0 + tz * w0);
+      // v2, v3: mid-height tapered outward
+      positions.push(rx * rMid - tx * w1, h * 0.52, rz * rMid - tz * w1);
+      positions.push(rx * rMid + tx * w1, h * 0.52, rz * rMid + tz * w1);
+      // v4: tip
+      positions.push(rx * rTip, h, rz * rTip);
+
+      indices.push(baseIdx, baseIdx + 1, baseIdx + 2);
+      indices.push(baseIdx + 1, baseIdx + 3, baseIdx + 2);
+      indices.push(baseIdx + 2, baseIdx + 3, baseIdx + 4);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
   private buildInstancedDryLeavesAndGrass(): void {
     // 520 scattered low-poly dry cashew leaves clustered beneath canopies
     const leafGeo = new THREE.PlaneGeometry(0.24, 0.14);
@@ -1662,77 +2232,114 @@ export class OrchardScene {
     if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
     this.scene.add(leafInst);
 
-    // 240 tufts of dry Konkan hillside grass near walls and tree bases
-    const grassGeo = new THREE.ConeGeometry(0.11, 0.36, 4);
-    grassGeo.translate(0, 0.18, 0);
+    // Multi-blade grass tufts clustered organically along inner wall base, around rocks & tree roots
+    const grassGeo = this.createGrassTuftGeometry();
     const grassMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.9,
-      flatShading: true
+      side: THREE.DoubleSide
     });
-    const grassCount = 240;
-    const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
+
     const grassPalette = [
-      new THREE.Color(0x8e7f3b),
-      new THREE.Color(0x6f7a33),
-      new THREE.Color(0xa38b42)
+      new THREE.Color(0x5c7333), // muted olive
+      new THREE.Color(0x758038), // sunlit moss
+      new THREE.Color(0x9a8d47) // dry hillside straw
     ];
 
-    for (let i = 0; i < grassCount; i++) {
-      let gx = 0;
-      let gz = 0;
-      if (i < 110) {
-        // Along perimeter walls
-        const side = i % 4;
-        if (side === 0) {
-          gx = -25.1 + Math.random() * 1.4;
-          gz = -25 + Math.random() * 45;
-        } else if (side === 1) {
-          gx = 23.7 + Math.random() * 1.4;
-          gz = -25 + Math.random() * 45;
-        } else if (side === 2) {
-          gx = -24 + Math.random() * 48;
-          gz = -26.0 + Math.random() * 1.2;
-        } else {
-          gx = -24 + Math.random() * 31;
-          gz = 20.1 + Math.random() * 0.9;
-        }
-      } else {
-        const tree = this.trees[i % this.trees.length];
-        const ang = Math.random() * Math.PI * 2;
-        const r = 0.55 + Math.random() * 0.95;
-        gx = tree.position.x + Math.cos(ang) * r;
-        gz = tree.position.z + Math.sin(ang) * r;
-      }
+    const grassSpots: { x: number; z: number }[] = [];
 
+    const addCluster = (cx: number, cz: number, count: number, spread: number) => {
+      for (let k = 0; k < count; k++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = Math.random() * spread;
+        const gx = THREE.MathUtils.clamp(cx + Math.cos(ang) * dist, -25.4, 25.4);
+        const gz = THREE.MathUtils.clamp(cz + Math.sin(ang) * dist, -26.2, 21.0);
+        grassSpots.push({ x: gx, z: gz });
+      }
+    };
+
+    // 1. Clusters along the inner laterite boundary wall base
+    for (let z = -24; z <= 19; z += 4.2) {
+      addCluster(-25.15, z + (Math.random() - 0.5) * 1.2, 4, 0.55);
+      addCluster(25.15, z + (Math.random() - 0.5) * 1.2, 4, 0.55);
+    }
+    for (let x = -23; x <= 23; x += 4.4) {
+      if (Math.abs(x) < 2.4) continue; // Keep Upper Terrace Gate clear
+      addCluster(x + (Math.random() - 0.5) * 1.1, -26.05, 4, 0.5);
+    }
+    // South wall segments outside the house & Kanta gate
+    for (const sx of [-23, -18.5, -14, -10.5, 5.8, 7.8, 14.5, 19.5, 23.5]) {
+      addCluster(sx, 20.85, 4, 0.45);
+    }
+
+    // 2. Clusters tucked around interior laterite boulder clusters
+    for (const spot of this.interiorBoulderSpots) {
+      addCluster(spot.x, spot.z, 5, 0.85);
+    }
+
+    // 3. Clusters tucked near tree roots
+    for (const tree of this.trees) {
+      const rootClusterCount = 2 + (tree.id % 2);
+      for (let c = 0; c < rootClusterCount; c++) {
+        const ang = (c / rootClusterCount) * Math.PI * 2 + tree.id * 0.9;
+        const r = 0.52 + Math.random() * 0.35;
+        addCluster(tree.position.x + Math.cos(ang) * r, tree.position.z + Math.sin(ang) * r, 3, 0.34);
+      }
+    }
+
+    const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassSpots.length);
+    const tuftColor = new THREE.Color();
+
+    grassSpots.forEach(({ x: gx, z: gz }, i) => {
       dummy.position.set(gx, this.getTerrainHeight(gx, gz), gz);
       dummy.rotation.set(
-        (Math.random() - 0.5) * 0.3,
+        (Math.random() - 0.5) * 0.16,
         Math.random() * Math.PI * 2,
-        (Math.random() - 0.5) * 0.3
+        (Math.random() - 0.5) * 0.16
       );
-      const s = 0.7 + Math.random() * 0.9;
-      dummy.scale.set(s, 0.8 + Math.random() * 0.7, s);
+      const height = 0.18 + Math.random() * 0.2; // 0.18m..0.38m
+      const xzScale = 0.85 + Math.random() * 0.45;
+      dummy.scale.set(xzScale, height, xzScale);
       dummy.updateMatrix();
       grassInst.setMatrixAt(i, dummy.matrix);
-      grassInst.setColorAt(i, grassPalette[i % grassPalette.length]);
-    }
+
+      const baseCol = grassPalette[i % grassPalette.length];
+      const nextCol = grassPalette[(i + 1) % grassPalette.length];
+      tuftColor.lerpColors(baseCol, nextCol, Math.random() * 0.45);
+      tuftColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.05);
+      grassInst.setColorAt(i, tuftColor);
+    });
+
     grassInst.instanceMatrix.needsUpdate = true;
     if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
     this.scene.add(grassInst);
   }
 
   private buildDustMotes(): void {
-    const count = 180;
+    const count = 160;
     const positions = new Float32Array(count * 3);
     this.dustBaseY = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 46;
-      const y = 0.7 + Math.random() * 4.2;
+      let mx = 0;
+      let mz = 0;
+      if (i < Math.floor(count * 0.72) && this.trees.length > 0) {
+        // Concentrated under and around sunlit cashew tree canopies
+        const tree = this.trees[i % this.trees.length];
+        const ang = Math.random() * Math.PI * 2;
+        const r = 0.6 + Math.random() * 3.4;
+        mx = tree.position.x + Math.cos(ang) * r;
+        mz = tree.position.z + Math.sin(ang) * r;
+      } else {
+        // Warm sunlit courtyard air
+        mx = -12 + Math.random() * 26;
+        mz = 4 + Math.random() * 14;
+      }
+      positions[i * 3] = mx;
+      const y = 0.75 + Math.random() * 3.15; // 0.75..3.90m (strictly clamped 0.5..4.2m with bob)
       positions[i * 3 + 1] = y;
       this.dustBaseY[i] = y;
-      positions[i * 3 + 2] = -24 + Math.random() * 42;
+      positions[i * 3 + 2] = mz;
     }
 
     const geo = new THREE.BufferGeometry();
@@ -1742,17 +2349,20 @@ export class OrchardScene {
     moteCanvas.width = 32;
     moteCanvas.height = 32;
     const ctx = moteCanvas.getContext('2d')!;
-    const grad = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
-    grad.addColorStop(0, 'rgba(255, 245, 200, 0.95)');
-    grad.addColorStop(1, 'rgba(255, 245, 200, 0)');
+    const grad = ctx.createRadialGradient(16, 16, 0.5, 16, 16, 15.5);
+    grad.addColorStop(0, 'rgba(255, 230, 163, 0.92)');
+    grad.addColorStop(0.35, 'rgba(255, 230, 163, 0.45)');
+    grad.addColorStop(0.7, 'rgba(255, 230, 163, 0.12)');
+    grad.addColorStop(1, 'rgba(255, 230, 163, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 32, 32);
 
     const mat = new THREE.PointsMaterial({
       map: new THREE.CanvasTexture(moteCanvas),
-      size: 0.14,
+      color: 0xffe6a3,
+      size: 0.077,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.38,
       depthWrite: false,
       blending: THREE.AdditiveBlending
     });
@@ -1779,11 +2389,15 @@ export class OrchardScene {
 
     const t = performance.now() * 0.001;
 
-    // Drift dust motes lazily
+    // Drift dust motes lazily, clamped strictly within y = 0.5m..4.2m
     const posAttr = this.dustMotes.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < posAttr.count; i++) {
       const px = posAttr.getX(i) + Math.sin(t * 0.4 + i) * 0.08 * dt;
-      const py = this.dustBaseY[i] + Math.sin(t * 0.7 + i * 1.3) * 0.25;
+      const py = THREE.MathUtils.clamp(
+        this.dustBaseY[i] + Math.sin(t * 0.7 + i * 1.3) * 0.22,
+        0.5,
+        4.2
+      );
       posAttr.setXY(i, px, py);
     }
     posAttr.needsUpdate = true;
