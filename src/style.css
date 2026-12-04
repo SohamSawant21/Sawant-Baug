@@ -288,6 +288,11 @@ body,
   color: var(--hud-cream);
 }
 
+.day-label.nightfall {
+  color: #f39a7d;
+  font-weight: 600;
+}
+
 .day-label svg {
   opacity: 0.9;
   filter: drop-shadow(0 1px 2px rgba(20, 12, 8, 0.55));
@@ -1264,6 +1269,18 @@ body,
   font-family: var(--font-display);
   font-size: 19px;
   color: var(--terracotta);
+}
+
+.scale-reminder {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 5px;
+  background: var(--paper-subtle);
+  border: 1px solid var(--line-warm);
+  border-left: 3px solid var(--ochre);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-primary);
 }
 
 /* Focus Accessibility */

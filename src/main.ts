@@ -163,16 +163,19 @@ const handleInteract = (type: InteractableType) => {
     }
     case 'scale': {
       cashews.flushPendingToBucket();
+      if (!gameState.isNightfall && gameState.sellableCashewsCount === 0) {
+        if (gameState.unStoredCashewsCount > 0) {
+          hud.showToast('Dump your cashews at the Verandah Crate first [E]', 'warn');
+        } else {
+          hud.showToast(
+            'Nothing at the verandah to weigh yet — harvest & store cashews first',
+            'warn'
+          );
+        }
+        return;
+      }
       controller.releaseLock();
-      const prevStep = gameState.tutorialStep;
-      const summary = gameState.settleEveningSale();
-      sound.playCashRegister();
-      if (summary.totalEarnings > 0) {
-        hud.spawnFloatingPopup(`+₹${summary.totalEarnings}`, 'gold');
-      }
-      if (!gameState.tutorialCompleted && prevStep === 2 && gameState.tutorialStep >= 3) {
-        sound.playTutorialChime();
-      }
+      const summary = gameState.previewEveningSale();
       hud.openScaleSummary(summary);
       break;
     }
@@ -226,9 +229,26 @@ hud = new HudManager({
     return ok;
   },
   onStartNextMorning: () => {
+    cashews.flushPendingToBucket();
+    const prevStep = gameState.tutorialStep;
+    const summary = gameState.settleEveningSale();
+    if (summary.totalEarnings > 0) {
+      sound.playCashRegister();
+      hud.spawnFloatingPopup(`+₹${summary.totalEarnings.toLocaleString()}`, 'gold');
+    }
+    if (!gameState.tutorialCompleted && prevStep === 2 && gameState.tutorialStep >= 3) {
+      sound.playTutorialChime();
+    }
     gameState.startNextMorning();
     cashews.respawnAll(gameState);
-    hud.showToast(`Day ${gameState.day} Morning — Fresh harvest awaits!`, 'good');
+    if (summary.totalEarnings > 0) {
+      hud.showToast(
+        `Sold harvest for ₹${summary.totalEarnings.toLocaleString()}! Day ${gameState.day} Morning awaits.`,
+        'good'
+      );
+    } else {
+      hud.showToast(`Day ${gameState.day} Morning — Fresh harvest awaits!`, 'good');
+    }
   },
   onKeepPlayingEndless: () => {
     gameState.enableEndlessMode();
@@ -259,8 +279,12 @@ hud = new HudManager({
   },
   onDebugSkipSunset: () => {
     gameState.dayTime = DAY_DURATION_SECONDS;
+    gameState.isNightfall = true;
     gameState.sunsetPromptShown = true;
-    hud.showToast('Dev: Skipped to Sunset', 'normal');
+    hud.showToast(
+      'Night has fallen — too dark to harvest. Dump & weigh your yield at the gate.',
+      'warn'
+    );
   },
   onDebugRespawnOrchard: () => {
     cashews.respawnAll(gameState);
@@ -377,7 +401,10 @@ function animate(now: number): void {
       hud.showToast(`${dryCompletedCount} cashews finished sun-drying (2.25× value)!`, 'good');
     }
     if (sunsetJustReached) {
-      hud.showToast('Sunset reached! Weigh harvest at the Gate Scale', 'normal');
+      hud.showToast(
+        'Night has fallen — too dark to harvest. Dump & weigh your yield at the gate.',
+        'warn'
+      );
     }
   }
 

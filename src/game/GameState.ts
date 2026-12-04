@@ -133,6 +133,8 @@ export interface DaySaleSummary {
   wetEarnings: number;
   driedEarnings: number;
   totalEarnings: number;
+  unStoredCount: number;
+  isNightfall: boolean;
 }
 
 export class GameState {
@@ -157,6 +159,7 @@ export class GameState {
   public isCrouching = false;
   public isMuted = false;
 
+  public isNightfall = false;
   public sunsetPromptShown = false;
   public unlocked = new Set<UpgradeId>();
 
@@ -291,10 +294,19 @@ export class GameState {
   }
 
   public get timeOfDayLabel(): string {
+    if (this.isNightfall) return 'Nightfall';
     const p = this.dayProgress;
     if (p < 0.34) return 'Morning';
     if (p < 0.72) return 'Afternoon';
     return 'Sunset';
+  }
+
+  public get sellableCashewsCount(): number {
+    return this.crateWetCount + this.matDriedCount;
+  }
+
+  public get unStoredCashewsCount(): number {
+    return this.bucketCount + this.pendingBucketCount + this.skewered.length;
   }
 
   public get canAcceptInBucket(): boolean {
@@ -393,7 +405,8 @@ export class GameState {
 
     if (this.dayTime < DAY_DURATION_SECONDS) {
       this.dayTime = Math.min(DAY_DURATION_SECONDS, this.dayTime + dt);
-      if (this.dayTime >= DAY_DURATION_SECONDS && !this.sunsetPromptShown) {
+      if (this.dayTime >= DAY_DURATION_SECONDS && !this.isNightfall) {
+        this.isNightfall = true;
         this.sunsetPromptShown = true;
         sunsetJustReached = true;
       }
@@ -519,24 +532,11 @@ export class GameState {
   }
 
   /**
-   * Weighs and sells all harvested cashews at the Evening Kanta Scale.
+   * Non-destructive preview of today's Verandah & Drying Mat yield for the Kanta ledger.
    */
-  public settleEveningSale(): DaySaleSummary {
-    const leftoverSkewered = this.skewered.length;
-    this.skewered = [];
-    const leftoverBucket = this.bucketCount + this.pendingBucketCount;
-    this.bucketCount = 0;
-    this.bucketCashews = [];
-    this.pendingBucketCount = 0;
-    const partialMat = this.matDryingCount;
-    this.matDryingCount = 0;
-    this.matDryElapsed = 0;
-
-    const wetCount = this.crateWetCount + leftoverBucket + leftoverSkewered + partialMat;
+  public previewEveningSale(): DaySaleSummary {
+    const wetCount = this.crateWetCount;
     const driedCount = this.matDriedCount;
-
-    this.crateWetCount = 0;
-    this.matDriedCount = 0;
 
     const wetKg = wetCount / CASHEWS_PER_KG;
     const driedKg = driedCount / CASHEWS_PER_KG;
@@ -545,16 +545,6 @@ export class GameState {
     const wetEarnings = Math.round(wetKg * WET_PRICE_PER_KG);
     const driedEarnings = Math.round(driedKg * DRIED_PRICE_PER_KG);
     const totalEarnings = wetEarnings + driedEarnings;
-
-    this.balance += totalEarnings;
-    this.totalRupeesEarned += totalEarnings;
-
-    if (!this.tutorialCompleted && this.tutorialStep <= 2 && totalEarnings > 0) {
-      if (this.tutorialStep === 2 || this.balance >= 110 || this.hasBucket) {
-        this.tutorialStep = this.hasBambooStick ? 5 : this.hasBucket ? 4 : 3;
-        this.save();
-      }
-    }
 
     return {
       day: this.day,
@@ -565,13 +555,44 @@ export class GameState {
       totalKg,
       wetEarnings,
       driedEarnings,
-      totalEarnings
+      totalEarnings,
+      unStoredCount: this.unStoredCashewsCount,
+      isNightfall: this.isNightfall
     };
+  }
+
+  /**
+   * Commits and settles all stored verandah cashews at the Evening Kanta Scale.
+   */
+  public settleEveningSale(): DaySaleSummary {
+    const summary = this.previewEveningSale();
+
+    this.skewered = [];
+    this.bucketCount = 0;
+    this.bucketCashews = [];
+    this.pendingBucketCount = 0;
+    this.matDryingCount = 0;
+    this.matDryElapsed = 0;
+    this.crateWetCount = 0;
+    this.matDriedCount = 0;
+
+    this.balance += summary.totalEarnings;
+    this.totalRupeesEarned += summary.totalEarnings;
+
+    if (!this.tutorialCompleted && this.tutorialStep <= 2 && summary.totalEarnings > 0) {
+      if (this.tutorialStep === 2 || this.balance >= 110 || this.hasBucket) {
+        this.tutorialStep = this.hasBambooStick ? 5 : this.hasBucket ? 4 : 3;
+        this.save();
+      }
+    }
+
+    return summary;
   }
 
   public startNextMorning(): void {
     this.day += 1;
     this.dayTime = 0;
+    this.isNightfall = false;
     this.sunsetPromptShown = false;
     this.isNailClogged = false;
     this.bucketState = 'carried';
@@ -672,6 +693,7 @@ export class GameState {
       this.bucketCount = 0;
       this.bucketCashews = [];
       this.pendingBucketCount = 0;
+      this.isNightfall = false;
     } catch {
       this.hasSavedGame = false;
     }
@@ -698,6 +720,7 @@ export class GameState {
     this.isNailClogged = false;
     this.toolMode = 'nail';
     this.isCrouching = false;
+    this.isNightfall = false;
     this.sunsetPromptShown = false;
     this.unlocked.clear();
     this.totalCashewsSkewered = 0;

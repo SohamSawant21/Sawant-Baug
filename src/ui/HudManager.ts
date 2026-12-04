@@ -108,6 +108,8 @@ export class HudManager {
   private scaleTitleEl!: HTMLElement;
   private scaleDaySubtitleEl!: HTMLElement;
   private scaleTallyGridEl!: HTMLElement;
+  private scaleReminderEl!: HTMLElement;
+  private scaleConfirmBtnEl!: HTMLButtonElement;
   private completeModalEl!: HTMLElement;
   private completeStatsGridEl!: HTMLElement;
 
@@ -194,7 +196,7 @@ export class HudManager {
       </div>
 
       <div class="sunset-banner gameplay-hud" id="hud-sunset-banner">
-        Sunset — Weigh &amp; sell your harvest at the Gate Scale (Kanta) [E]
+        Nightfall — Dump &amp; weigh your harvest at the Gate Scale (Kanta) [E]
       </div>
 
       <div id="hud-popup-layer" class="gameplay-hud"></div>
@@ -324,8 +326,10 @@ export class HudManager {
             </div>
           </div>
           <div class="tally-grid" id="scale-tally-grid"></div>
+          <div class="scale-reminder" id="scale-reminder" style="display:none"></div>
           <div class="modal-footer">
-            <button class="primary-btn" id="btn-next-morning">Start Next Morning</button>
+            <button class="secondary-btn" id="btn-scale-back">Back to Orchard</button>
+            <button class="primary-btn" id="btn-next-morning">Weigh &amp; Start Next Morning</button>
           </div>
         </div>
       </div>
@@ -402,6 +406,8 @@ export class HudManager {
     this.scaleTitleEl = document.getElementById('scale-title')!;
     this.scaleDaySubtitleEl = document.getElementById('scale-day-subtitle')!;
     this.scaleTallyGridEl = document.getElementById('scale-tally-grid')!;
+    this.scaleReminderEl = document.getElementById('scale-reminder')!;
+    this.scaleConfirmBtnEl = document.getElementById('btn-next-morning') as HTMLButtonElement;
     this.completeModalEl = document.getElementById('modal-complete')!;
     this.completeStatsGridEl = document.getElementById('complete-stats-grid')!;
 
@@ -451,7 +457,7 @@ export class HudManager {
 
     window.addEventListener('keydown', (e) => {
       if (e.code !== 'Escape' || e.repeat) return;
-      if (this.activeModal === 'shop') {
+      if (this.activeModal === 'shop' || this.activeModal === 'scale') {
         e.preventDefault();
         this.closeModals();
         this.actions.onResumeGame();
@@ -466,6 +472,11 @@ export class HudManager {
     });
 
     document.getElementById('btn-close-shop')!.addEventListener('click', () => {
+      this.closeModals();
+      this.actions.onResumeGame();
+    });
+
+    document.getElementById('btn-scale-back')!.addEventListener('click', () => {
       this.closeModals();
       this.actions.onResumeGame();
     });
@@ -704,6 +715,19 @@ export class HudManager {
       <span class="tally-val tally-total" id="tally-total">₹0</span>
     `;
 
+    if (summary.unStoredCount > 0) {
+      this.scaleReminderEl.style.display = 'block';
+      this.scaleReminderEl.textContent = `Note: You still have ${summary.unStoredCount} cashew${summary.unStoredCount === 1 ? '' : 's'} in your bucket/nail — go back and dump them at the Verandah Crate to include them today.`;
+    } else {
+      this.scaleReminderEl.style.display = 'none';
+    }
+
+    const isNightEmpty =
+      summary.isNightfall && summary.wetCount === 0 && summary.driedCount === 0;
+    this.scaleConfirmBtnEl.textContent = isNightEmpty
+      ? 'Rest Until Morning'
+      : 'Weigh & Start Next Morning';
+
     this.scaleModalEl.classList.add('visible');
 
     const startTime = performance.now();
@@ -798,6 +822,7 @@ export class HudManager {
     }
 
     this.dayLabelEl.textContent = `Day ${gameState.day} · ${gameState.timeOfDayLabel}`;
+    this.dayLabelEl.parentElement?.classList.toggle('nightfall', gameState.isNightfall);
     this.balanceEl.textContent = `₹${gameState.balance.toLocaleString()}`;
     this.dayProgressEl.style.width = `${(gameState.dayProgress * 100).toFixed(1)}%`;
 

@@ -113,6 +113,19 @@ export class FirstPersonController {
     this.pitch = pitch;
   }
 
+  private lastNightfallToastTime = 0;
+
+  private notifyNightfallLocked(): void {
+    const now = performance.now();
+    if (now - this.lastNightfallToastTime >= 1100) {
+      this.lastNightfallToastTime = now;
+      this.callbacks.onToast(
+        'Too dark to pick — head to the verandah and weigh your harvest',
+        'warn'
+      );
+    }
+  }
+
   private bindEvents(): void {
     document.addEventListener('pointerlockchange', () => {
       this.isLocked = document.pointerLockElement === this.canvas;
@@ -372,6 +385,11 @@ export class FirstPersonController {
   }
 
   private handlePrimaryAction(): void {
+    if (this.gameState.isNightfall) {
+      this.notifyNightfallLocked();
+      return;
+    }
+
     // Phase 0 (Bare Hands) & Phase 1 (Paint Bucket, no Bamboo Pole)
     if (!this.gameState.hasBambooStick) {
       const hit = this.raycastCashew(2.2);
@@ -662,6 +680,11 @@ export class FirstPersonController {
       if (treeHits.length > 0) {
         const treeId = treeHits[0].object.userData.treeId as number | undefined;
         if (treeId !== undefined) {
+          if (this.gameState.isNightfall) {
+            this.currentContext = { kind: 'rotten', hint: 'Too dark to harvest' };
+            this.cashews.setHighlightedCashew(null);
+            return;
+          }
           this.hoveredTreeId = treeId;
           const tree = this.orchard.trees[treeId];
           this.currentContext = {
@@ -680,6 +703,12 @@ export class FirstPersonController {
     const cashewMax = Math.min(this.gameState.reachDistance, maxOcc5);
     const hit = this.raycastCashew(this.gameState.reachDistance, cashewMax);
     if (hit) {
+      if (this.gameState.isNightfall) {
+        this.currentContext = { kind: 'rotten', hint: 'Too dark to harvest' };
+        this.cashews.setHighlightedCashew(null);
+        return;
+      }
+
       if (hit.part === 'bonda') {
         hoveredRipeCashewId = hit.cashewId;
       }
@@ -768,7 +797,10 @@ export class FirstPersonController {
         }
         return `Mat (${this.gameState.matDriedCount} dried)`;
       case 'scale':
-        return '[E] Evening Scale';
+        if (!this.gameState.isNightfall && this.gameState.sellableCashewsCount === 0) {
+          return '[E] Gate Scale (Nothing to weigh)';
+        }
+        return this.gameState.isNightfall ? '[E] Gate Scale (Weigh / Rest)' : '[E] Evening Scale';
       case 'terrace_gate':
         if (this.gameState.upperTerraceUnlocked) return 'Upper Terrace Open';
         if (this.gameState.balance >= DEMO_GOAL_RUPEES) return '[E] Unlock Upper Terrace';
