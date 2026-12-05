@@ -41,6 +41,7 @@ export class ToolViewModel {
   private readonly hookGroup = new THREE.Group();
   private readonly clogGroup = new THREE.Group();
   private readonly skeweredGroup = new THREE.Group();
+  private readonly sweeperGroup = new THREE.Group();
 
   // Unified mirrored left arm & hand hierarchy:
   // leftArmRoot -> leftForearm -> leftWristBridge -> leftPalm -> leftFingers + leftThumb
@@ -74,6 +75,7 @@ export class ToolViewModel {
   private cleanTimer = 0;
   private grabTimer = 0;
   private hookShakeTimer = 0;
+  private leafSweepTimer = 0;
   private bucketPourTimer = 0;
   private bucketPulseTimer = 0;
   private bucketCatchTimer = 0;
@@ -605,6 +607,32 @@ export class ToolViewModel {
     this.hookGroup.add(hookMesh);
     this.polePivot.add(this.hookGroup);
 
+    // Bamboo Leaf-Sweeper fan attachment (shown briefly during leaf mound sweep)
+    const bristleMat = new THREE.MeshStandardMaterial({ color: 0xb98d44, roughness: 0.88 });
+    const lashingMat = new THREE.MeshStandardMaterial({ color: 0x5c3c1e, roughness: 0.9 });
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.025, 0.05, 10), lashingMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.z = -0.57;
+    this.sweeperGroup.add(collar);
+
+    const crossbarSweep = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.014, 0.02), nodeMat);
+    crossbarSweep.position.set(0, -0.004, -0.61);
+    this.sweeperGroup.add(crossbarSweep);
+
+    for (let i = -4; i <= 4; i++) {
+      const t = i / 4;
+      const bristle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0045, 0.0022, 0.22, 5),
+        i % 2 === 0 ? bristleMat : bambooMat
+      );
+      bristle.rotation.x = Math.PI / 2 + 0.1;
+      bristle.rotation.z = -t * 0.42;
+      bristle.position.set(t * 0.085, -0.015, -0.71);
+      this.sweeperGroup.add(bristle);
+    }
+    this.sweeperGroup.visible = false;
+    this.polePivot.add(this.sweeperGroup);
+
     this.root.add(this.polePivot);
   }
 
@@ -636,6 +664,10 @@ export class ToolViewModel {
 
   public triggerHookShake(): void {
     this.hookShakeTimer = 0.45;
+  }
+
+  public triggerLeafSweep(): void {
+    this.leafSweepTimer = 0.34;
   }
 
   public triggerFlip(mode: ToolMode, immediate = false): void {
@@ -721,10 +753,12 @@ export class ToolViewModel {
 
   public update(dt: number, moveSpeed: number, gameState: GameState): void {
     const hasStick = gameState.hasBambooStick;
-    this.handsGroup.visible = !hasStick;
-    this.polePivot.visible = hasStick;
+    const isSweeping = this.leafSweepTimer > 0;
+    this.handsGroup.visible = !hasStick && !isSweeping;
+    this.polePivot.visible = hasStick || isSweeping;
+    this.sweeperGroup.visible = isSweeping;
 
-    if (hasStick) {
+    if (hasStick && !isSweeping) {
       const hasLong = gameState.hasUpgrade('long_nail');
       const hasFork = gameState.hasUpgrade('multi_prong');
       this.nail3Group.visible = !hasLong && !hasFork;
@@ -732,6 +766,7 @@ export class ToolViewModel {
       this.nailForkGroup.visible = hasFork;
       this.hookGroup.visible = gameState.hasBranchHook;
       this.clogGroup.visible = gameState.isNailClogged;
+      this.skeweredGroup.visible = true;
 
       const sig = gameState.skewered
         .map((s) => `${s.colorType[0]}${s.isHeirloom ? 'w' : 's'}`)
@@ -740,6 +775,13 @@ export class ToolViewModel {
         this.lastSkewerSignature = sig;
         this.rebuildSkeweredStack(gameState);
       }
+    } else {
+      this.nail3Group.visible = false;
+      this.nailLongGroup.visible = false;
+      this.nailForkGroup.visible = false;
+      this.hookGroup.visible = false;
+      this.clogGroup.visible = false;
+      this.skeweredGroup.visible = false;
     }
 
     if (moveSpeed > 0.2) {
@@ -782,7 +824,20 @@ export class ToolViewModel {
     let offsetY = 0;
     let offsetX = 0;
     let rotX = 0;
+    let rotY = 0;
     let rotZ = 0;
+
+    if (this.leafSweepTimer > 0) {
+      this.leafSweepTimer = Math.max(0, this.leafSweepTimer - dt);
+      const p = 1 - this.leafSweepTimer / 0.34;
+      const swing = Math.sin(p * Math.PI * 1.15 - 0.35);
+      offsetX += swing * 0.24;
+      offsetY -= Math.sin(p * Math.PI) * 0.08;
+      offsetZ -= Math.sin(p * Math.PI) * 0.14;
+      rotX -= 0.28 * Math.sin(p * Math.PI);
+      rotY -= swing * 0.45;
+      rotZ -= swing * 0.55;
+    }
 
     if (this.jabTimer > 0) {
       this.jabTimer = Math.max(0, this.jabTimer - dt);
@@ -829,7 +884,7 @@ export class ToolViewModel {
     }
 
     this.polePivot.position.set(0.25 + offsetX, -0.22 + offsetY, -0.52 + offsetZ);
-    this.polePivot.rotation.set(0.18 + rotX, -0.14 + this.currentFlipAngle, 0.06 + rotZ);
+    this.polePivot.rotation.set(0.18 + rotX, -0.14 + this.currentFlipAngle + rotY, 0.06 + rotZ);
 
     this.updateLeftArm(dt, moveSpeed, gameState);
   }

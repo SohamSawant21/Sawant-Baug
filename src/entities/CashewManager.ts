@@ -1,8 +1,23 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CashewColorType, CashewItem, GameState, ZoneId } from '../game/GameState';
 import { CashewTree, OrchardScene } from '../world/OrchardScene';
 
-export type HitPart = 'bonda' | 'rotten' | 'nut';
+export type HitPart = 'bonda' | 'rotten' | 'nut' | 'leaf_mound' | 'kokum';
+
+export interface LeafMoundEntity {
+  id: number;
+  mesh: THREE.Mesh;
+  position: THREE.Vector3;
+  nudgeTimer: number;
+  baseScale: THREE.Vector3;
+}
+
+export interface KokumEntity {
+  id: number;
+  group: THREE.Group;
+  fruitMesh: THREE.Mesh;
+}
 
 export interface CashewEntity {
   id: number;
@@ -41,6 +56,8 @@ interface SplashParticle {
   life: number;
   maxLife: number;
   gravity: number;
+  isLeaf?: boolean;
+  spinRate?: number;
 }
 
 interface ZoneCashewStore {
@@ -50,6 +67,8 @@ interface ZoneCashewStore {
   groundEntities: CashewEntity[];
   activePhysicsIds: Set<number>;
   raycastMeshes: THREE.Object3D[];
+  leafMounds: Map<number, LeafMoundEntity>;
+  kokums: Map<number, KokumEntity>;
   initialized: boolean;
 }
 
@@ -65,11 +84,17 @@ export class CashewManager {
   private readonly flyingCashews: FlyingCashew[] = [];
   private readonly particles: SplashParticle[] = [];
   private readonly scratchRollAxis = new THREE.Vector3();
+  private readonly scratchUp = new THREE.Vector3(0, 1, 0);
   private nextId = 1;
   private highlightedId: number | null = null;
+  private highlightedKokumId: number | null = null;
 
   private readonly bondaGeo: THREE.LatheGeometry;
   private readonly nutGeo: THREE.TubeGeometry;
+  private readonly kokumGeo: THREE.DodecahedronGeometry;
+  private readonly calyxGeo: THREE.ConeGeometry;
+  private readonly leafMoundGeo: THREE.BufferGeometry;
+  private readonly leafScatterGeo: THREE.PlaneGeometry;
   private readonly particleGeo: THREE.SphereGeometry;
   private readonly sparkGeo: THREE.OctahedronGeometry;
 
@@ -83,11 +108,17 @@ export class CashewManager {
   private readonly wildRedHighlightMat: THREE.MeshStandardMaterial;
   private readonly rottenMat: THREE.MeshStandardMaterial;
   private readonly nutMat: THREE.MeshStandardMaterial;
+  private readonly kokumMat: THREE.MeshLambertMaterial;
+  private readonly kokumHighlightMat: THREE.MeshLambertMaterial;
+  private readonly calyxMat: THREE.MeshLambertMaterial;
+  private readonly leafMoundMat: THREE.MeshLambertMaterial;
+  private readonly leafScatterMats: THREE.MeshLambertMaterial[];
 
   private readonly yellowJuiceMat: THREE.MeshBasicMaterial;
   private readonly redJuiceMat: THREE.MeshBasicMaterial;
   private readonly wildYellowJuiceMat: THREE.MeshBasicMaterial;
   private readonly wildRedJuiceMat: THREE.MeshBasicMaterial;
+  private readonly kokumJuiceMat: THREE.MeshBasicMaterial;
   private readonly sparkMat: THREE.MeshBasicMaterial;
   private readonly rottenSplatMat: THREE.MeshBasicMaterial;
 
@@ -121,6 +152,10 @@ export class CashewManager {
     this.nutGeo = new THREE.TubeGeometry(nutCurve, 10, 0.024, 8, false);
     this.particleGeo = new THREE.SphereGeometry(0.02, 5, 4);
     this.sparkGeo = new THREE.OctahedronGeometry(0.024, 0);
+    this.kokumGeo = new THREE.DodecahedronGeometry(0.088, 0);
+    this.calyxGeo = new THREE.ConeGeometry(0.032, 0.045, 5);
+    this.leafScatterGeo = new THREE.PlaneGeometry(0.24, 0.14);
+    this.leafMoundGeo = this.buildLeafMoundGeometry();
 
     this.yellowMat = new THREE.MeshStandardMaterial({
       color: 0xf2b705,
@@ -184,14 +219,69 @@ export class CashewManager {
       metalness: 0.05
     });
 
+    this.kokumMat = new THREE.MeshLambertMaterial({ color: 0x5b1933, flatShading: true });
+    this.kokumHighlightMat = new THREE.MeshLambertMaterial({
+      color: 0x7d2346,
+      emissive: 0x420b20,
+      emissiveIntensity: 0.55,
+      flatShading: true
+    });
+    this.calyxMat = new THREE.MeshLambertMaterial({ color: 0x3b6327 });
+    this.leafMoundMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    this.leafScatterMats = [
+      new THREE.MeshLambertMaterial({ color: 0xb5863a, side: THREE.DoubleSide }),
+      new THREE.MeshLambertMaterial({ color: 0x9c5328, side: THREE.DoubleSide }),
+      new THREE.MeshLambertMaterial({ color: 0x703c1f, side: THREE.DoubleSide })
+    ];
+
     this.yellowJuiceMat = new THREE.MeshBasicMaterial({ color: 0xffd233 });
     this.redJuiceMat = new THREE.MeshBasicMaterial({ color: 0xf2582c });
     this.wildYellowJuiceMat = new THREE.MeshBasicMaterial({ color: 0xffb338 });
     this.wildRedJuiceMat = new THREE.MeshBasicMaterial({ color: 0xe83b28 });
+    this.kokumJuiceMat = new THREE.MeshBasicMaterial({ color: 0x781f42 });
     this.sparkMat = new THREE.MeshBasicMaterial({ color: 0xfff3b8 });
     this.rottenSplatMat = new THREE.MeshBasicMaterial({ color: 0x4e342e });
 
     this.spawnInitialOrchard(this.stores.courtyard);
+  }
+
+  private buildLeafMoundGeometry(): THREE.BufferGeometry {
+    const parts: THREE.BufferGeometry[] = [];
+    const specs: [number, number, number, number, number, number][] = [
+      [0, 0.12, 0, 0.72, 0.34, 0.68],
+      [-0.36, 0.08, 0.22, 0.48, 0.24, 0.46],
+      [0.34, 0.08, 0.18, 0.46, 0.23, 0.48],
+      [0.06, 0.08, -0.34, 0.5, 0.25, 0.44],
+      [-0.08, 0.24, 0.04, 0.38, 0.22, 0.36]
+    ];
+    const palette = [0xb37f38, 0x995328, 0x723d20, 0xc39448, 0xa86832];
+    const tmpCol = new THREE.Color();
+    const dummy = new THREE.Object3D();
+
+    specs.forEach(([x, y, z, sx, sy, sz], i) => {
+      const g = new THREE.DodecahedronGeometry(1.0, 0).toNonIndexed();
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(i * 0.4, i * 1.1, i * 0.25);
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      g.applyMatrix4(dummy.matrix);
+      g.computeVertexNormals();
+      if (g.attributes.uv) g.deleteAttribute('uv');
+      const count = g.attributes.position.count;
+      const colors = new Float32Array(count * 3);
+      tmpCol.setHex(palette[i % palette.length]);
+      for (let v = 0; v < count; v++) {
+        colors[v * 3] = tmpCol.r;
+        colors[v * 3 + 1] = tmpCol.g;
+        colors[v * 3 + 2] = tmpCol.b;
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      parts.push(g);
+    });
+
+    const merged = mergeGeometries(parts, false)!;
+    parts.forEach((p) => p.dispose());
+    return merged;
   }
 
   private createZoneStore(zone: ZoneId): ZoneCashewStore {
@@ -202,12 +292,15 @@ export class CashewManager {
       groundEntities: [],
       activePhysicsIds: new Set(),
       raycastMeshes: [],
+      leafMounds: new Map(),
+      kokums: new Map(),
       initialized: false
     };
   }
 
-  public setActiveZone(zone: ZoneId): void {
+  public setActiveZone(zone: ZoneId, gameState?: GameState): void {
     this.setHighlightedCashew(null);
+    this.setHighlightedKokum(null);
     for (const f of this.flyingCashews) {
       this.scene.remove(f.mesh);
     }
@@ -221,7 +314,7 @@ export class CashewManager {
     this.activeZone = zone;
     this.currentStore = this.stores[zone];
     if (!this.currentStore.initialized) {
-      this.spawnInitialOrchard(this.currentStore);
+      this.spawnInitialOrchard(this.currentStore, gameState);
     }
   }
 
@@ -236,7 +329,7 @@ export class CashewManager {
     maxDist: number
   ): THREE.Object3D[] {
     this.nearbyRaycastTargets.length = 0;
-    const r = maxDist + 0.9;
+    const r = maxDist + 1.1;
     const rSq = r * r;
     const ground = this.currentStore.groundEntities;
     for (let i = 0; i < ground.length; i++) {
@@ -249,7 +342,37 @@ export class CashewManager {
         this.nearbyRaycastTargets.push(entity.bondaMesh, entity.nutMesh);
       }
     }
+    for (const mound of this.currentStore.leafMounds.values()) {
+      const dx = mound.position.x - originX;
+      const dy = mound.position.y - originY;
+      const dz = mound.position.z - originZ;
+      if (dx * dx + dy * dy + dz * dz <= rSq) {
+        this.nearbyRaycastTargets.push(mound.mesh);
+      }
+    }
+    for (const kokum of this.currentStore.kokums.values()) {
+      const pos = kokum.group.position;
+      const dx = pos.x - originX;
+      const dy = pos.y - originY;
+      const dz = pos.z - originZ;
+      if (dx * dx + dy * dy + dz * dz <= rSq) {
+        this.nearbyRaycastTargets.push(kokum.fruitMesh);
+      }
+    }
     return this.nearbyRaycastTargets;
+  }
+
+  public setHighlightedKokum(id: number | null): void {
+    if (this.highlightedKokumId === id) return;
+    if (this.highlightedKokumId !== null) {
+      const prev = this.currentStore.kokums.get(this.highlightedKokumId);
+      if (prev) prev.fruitMesh.material = this.kokumMat;
+    }
+    this.highlightedKokumId = id;
+    if (id !== null) {
+      const next = this.currentStore.kokums.get(id);
+      if (next) next.fruitMesh.material = this.kokumHighlightMat;
+    }
   }
 
   public getEntityById(id: number): CashewEntity | undefined {
@@ -353,15 +476,24 @@ export class CashewManager {
     for (const entity of store.entities.values()) {
       store.container.remove(entity.group);
     }
+    for (const mound of store.leafMounds.values()) {
+      store.container.remove(mound.mesh);
+    }
+    for (const kokum of store.kokums.values()) {
+      store.container.remove(kokum.group);
+    }
     store.entities.clear();
     store.groundEntities.length = 0;
     store.activePhysicsIds.clear();
     store.raycastMeshes.length = 0;
+    store.leafMounds.clear();
+    store.kokums.clear();
     store.initialized = false;
   }
 
   public respawnAll(gameState?: GameState): void {
     this.highlightedId = null;
+    this.highlightedKokumId = null;
     for (const f of this.flyingCashews) {
       this.scene.remove(f.mesh);
     }
@@ -377,10 +509,10 @@ export class CashewManager {
     this.clearStore(this.stores.dongar);
     this.nearbyRaycastTargets.length = 0;
     this.orchard.resetTreeShakes();
-    this.spawnInitialOrchard(this.currentStore);
+    this.spawnInitialOrchard(this.currentStore, gameState);
   }
 
-  private spawnInitialOrchard(store: ZoneCashewStore): void {
+  private spawnInitialOrchard(store: ZoneCashewStore, gameState?: GameState): void {
     store.initialized = true;
     const trees = this.orchard.getZoneTrees(store.zone);
     const isDongar = store.zone === 'dongar';
@@ -437,14 +569,16 @@ export class CashewManager {
     }
 
     // Dongar Slope: Wild Dongar Kaju + natural downhill pre-settle into gullies/pockets
+    const isWindyNight = Boolean(gameState?.upperTerraceUnlocked && gameState.dailyMandiBonus === 'windy_night');
     for (const tree of trees) {
-      const groundCount = 8 + Math.floor(Math.random() * 3);
+      const baseGroundCount = 8 + Math.floor(Math.random() * 3);
+      const groundCount = isWindyNight ? Math.round(baseGroundCount * 1.3) : baseGroundCount;
       for (let i = 0; i < groundCount; i++) {
         const angle = Math.random() * Math.PI * 2;
         const radius = 0.9 + Math.random() * 2.7;
         const x = tree.position.x + Math.cos(angle) * radius;
         const z = tree.position.z + Math.sin(angle) * radius;
-        const isRotten = Math.random() < 0.14;
+        const isRotten = Math.random() < (isWindyNight ? 0.1 : 0.14);
         const entity = this.spawnGroundCashew(store, x, z, isRotten, tree.id);
         this.preSettleDongarCashew(entity);
       }
@@ -453,6 +587,196 @@ export class CashewManager {
         this.spawnHangingCashew(store, tree);
       }
     }
+
+    // Spawn 9 windblown dry-leaf mounds (plus 2 bonus mounds on Windy Night mornings)
+    const moundSpots: [number, number][] = [
+      [-6.8, -15.5],
+      [-5.8, -7.0],
+      [6.2, -16.5],
+      [5.8, -7.5],
+      [-14.5, -1.5],
+      [12.5, -2.0],
+      [-0.8, -11.5],
+      [-11.8, -23.5],
+      [10.8, -24.0]
+    ];
+    if (isWindyNight) {
+      moundSpots.push([-5.6, -24.5], [5.4, -22.5]);
+    }
+    moundSpots.forEach(([mx, mz], idx) => {
+      this.spawnLeafMound(store, mx, mz, idx);
+    });
+  }
+
+  private spawnLeafMound(store: ZoneCashewStore, x: number, z: number, seed: number): void {
+    const id = this.nextId++;
+    const clear = this.resolveGroundForZone(store.zone, x, z, 0.72);
+    const slope = this.orchard.getDongarSlope(clear.x, clear.z);
+
+    const mesh = new THREE.Mesh(this.leafMoundGeo, this.leafMoundMat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.position.set(clear.x, clear.y - 0.03, clear.z);
+    mesh.quaternion.setFromUnitVectors(this.scratchUp, slope.normal);
+    mesh.rotateY(seed * 1.15);
+
+    const sx = 0.92 + (seed % 3) * 0.14;
+    const sy = 0.95 + (seed % 2) * 0.15;
+    const sz = 0.92 + ((seed + 1) % 3) * 0.14;
+    mesh.scale.set(sx, sy, sz);
+    mesh.userData.hitPart = 'leaf_mound' satisfies HitPart;
+    mesh.userData.cashewId = id;
+
+    store.container.add(mesh);
+    store.leafMounds.set(id, {
+      id,
+      mesh,
+      position: mesh.position.clone(),
+      nudgeTimer: 0,
+      baseScale: new THREE.Vector3(sx, sy, sz)
+    });
+  }
+
+  public nudgeLeafMound(id: number): void {
+    const mound = this.currentStore.leafMounds.get(id);
+    if (!mound) return;
+    mound.nudgeTimer = 0.25;
+  }
+
+  public sweepLeafMound(id: number): { cashewsRevealed: number; kokumRevealed: number } {
+    const store = this.currentStore;
+    const mound = store.leafMounds.get(id);
+    if (!mound) return { cashewsRevealed: 0, kokumRevealed: 0 };
+
+    const pos = mound.position.clone();
+    store.container.remove(mound.mesh);
+    store.leafMounds.delete(id);
+
+    // Burst of 14 dry-leaf scatter particles tumbling downhill
+    const slope = this.orchard.getDongarSlope(pos.x, pos.z);
+    for (let i = 0; i < 14; i++) {
+      const mat = this.leafScatterMats[i % this.leafScatterMats.length];
+      const leafMesh = new THREE.Mesh(this.leafScatterGeo, mat);
+      leafMesh.castShadow = false;
+      leafMesh.receiveShadow = false;
+      leafMesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.85,
+        pos.y + 0.18 + Math.random() * 0.2,
+        pos.z + (Math.random() - 0.5) * 0.85
+      );
+      leafMesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      const s = 0.8 + Math.random() * 0.6;
+      leafMesh.scale.setScalar(s);
+      this.scene.add(leafMesh);
+
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.2 + Math.random() * 1.8;
+      this.particles.push({
+        mesh: leafMesh,
+        velocity: new THREE.Vector3(
+          Math.cos(ang) * spd - slope.dhdx * 2.1,
+          1.4 + Math.random() * 1.6,
+          Math.sin(ang) * spd - slope.dhdz * 2.1
+        ),
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.25,
+        gravity: 6.2,
+        isLeaf: true,
+        spinRate: (Math.random() - 0.5) * 14
+      });
+    }
+
+    // Reveal 4 to 6 fresh Wild Dongar Kaju popping slightly upward & settling downhill
+    const revealCount = 4 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < revealCount; i++) {
+      const colorType: CashewColorType = Math.random() < 0.5 ? 'yellow' : 'red';
+      const entity = this.createCashewEntity(store, colorType, false, 0, false);
+      const ang = (i / revealCount) * Math.PI * 2 + Math.random() * 0.5;
+      const r = 0.22 + Math.random() * 0.45;
+      const rx = pos.x + Math.cos(ang) * r;
+      const rz = pos.z + Math.sin(ang) * r;
+      const ry = this.orchard.getDongarWorldHeight(rx, rz) + 0.16;
+      entity.group.position.set(rx, ry, rz);
+      entity.isFalling = true;
+      entity.isRolling = false;
+      entity.rollTimer = 0;
+      entity.bouncesLeft = 1;
+      entity.velocity.set(
+        Math.cos(ang) * (0.5 + Math.random() * 0.7),
+        1.4 + Math.random() * 0.9,
+        Math.sin(ang) * (0.5 + Math.random() * 0.7)
+      );
+      store.activePhysicsIds.add(entity.id);
+    }
+
+    // ~45% chance of 1–2 Bonus Wild Kokum fruits right inside the cleared spot
+    let kokumRevealed = 0;
+    if (Math.random() < 0.45) {
+      kokumRevealed = Math.random() < 0.35 ? 2 : 1;
+      for (let k = 0; k < kokumRevealed; k++) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = 0.18 + k * 0.28;
+        this.spawnKokum(store, pos.x + Math.cos(ang) * r, pos.z + Math.sin(ang) * r);
+      }
+    }
+
+    return { cashewsRevealed: revealCount, kokumRevealed };
+  }
+
+  private spawnKokum(store: ZoneCashewStore, x: number, z: number): void {
+    const id = this.nextId++;
+    const clear = this.resolveGroundForZone(store.zone, x, z, 0.22);
+    const group = new THREE.Group();
+    group.position.set(clear.x, clear.y + 0.1, clear.z);
+    group.scale.setScalar(1.35);
+
+    const fruitMesh = new THREE.Mesh(this.kokumGeo, this.kokumMat);
+    fruitMesh.scale.set(1.08, 0.92, 1.08);
+    fruitMesh.castShadow = false;
+    fruitMesh.receiveShadow = false;
+    fruitMesh.userData.hitPart = 'kokum' satisfies HitPart;
+    fruitMesh.userData.cashewId = id;
+    group.add(fruitMesh);
+
+    const calyx = new THREE.Mesh(this.calyxGeo, this.calyxMat);
+    calyx.position.y = 0.088;
+    calyx.rotation.x = Math.PI;
+    calyx.castShadow = false;
+    calyx.receiveShadow = false;
+    group.add(calyx);
+
+    store.container.add(group);
+    store.kokums.set(id, { id, group, fruitMesh });
+  }
+
+  public collectKokum(id: number): THREE.Vector3 | null {
+    if (this.highlightedKokumId === id) {
+      this.highlightedKokumId = null;
+    }
+    const store = this.currentStore;
+    const kokum = store.kokums.get(id);
+    if (!kokum) return null;
+
+    const pos = kokum.group.position.clone();
+    store.container.remove(kokum.group);
+    store.kokums.delete(id);
+
+    // Deep-plum juice burst
+    for (let i = 0; i < 9; i++) {
+      const mesh = new THREE.Mesh(this.particleGeo, this.kokumJuiceMat);
+      mesh.position.copy(pos);
+      this.scene.add(mesh);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 1.0 + Math.random() * 1.8;
+      this.particles.push({
+        mesh,
+        velocity: new THREE.Vector3(Math.cos(ang) * spd, 1.4 + Math.random() * 1.6, Math.sin(ang) * spd),
+        life: 0,
+        maxLife: 0.34 + Math.random() * 0.12,
+        gravity: 9.0
+      });
+    }
+    return pos;
   }
 
   private preSettleDongarCashew(entity: CashewEntity): void {
@@ -461,7 +785,7 @@ export class CashewManager {
       const slope = this.orchard.getDongarSlope(entity.group.position.x, entity.group.position.z);
       const gMag = Math.hypot(slope.dhdx, slope.dhdz);
       if (gMag <= 0.16 && entity.velocity.lengthSq() < 0.01) break;
-      this.stepDongarRoll(entity, dt, slope.dhdx, slope.dhdz, gMag);
+      this.stepDongarRoll(entity, dt, slope.dhdx, slope.dhdz, gMag, false);
     }
     entity.velocity.set(0, 0, 0);
     entity.isRolling = false;
@@ -834,8 +1158,9 @@ export class CashewManager {
     dt: number,
     dhdx: number,
     dhdz: number,
-    gMag: number
-  ): void {
+    gMag: number,
+    hasCatchBunds: boolean
+  ): boolean {
     const bounds = this.orchard.getPlayableBounds('dongar');
     if (gMag > 0.14) {
       const accel = 8.4;
@@ -855,8 +1180,51 @@ export class CashewManager {
       entity.velocity.z *= s;
     }
 
-    let nx = entity.group.position.x + entity.velocity.x * dt;
-    let nz = entity.group.position.z + entity.velocity.z * dt;
+    const prevX = entity.group.position.x;
+    const prevZ = entity.group.position.z;
+    let nx = prevX + entity.velocity.x * dt;
+    let nz = prevZ + entity.velocity.z * dt;
+
+    // Woven Bamboo Catch-Bund interception (traps rolling cashews along the uphill face)
+    let trappedByBund = false;
+    if (hasCatchBunds) {
+      const bunds = this.orchard.catchBundSegments;
+      for (let i = 0; i < bunds.length; i++) {
+        const b = bunds[i];
+        const abx = b.bx - b.ax;
+        const abz = b.bz - b.az;
+        const abLenSq = abx * abx + abz * abz;
+        if (abLenSq <= 0.0001) continue;
+        const tProj = THREE.MathUtils.clamp(
+          ((nx - b.ax) * abx + (nz - b.az) * abz) / abLenSq,
+          0,
+          1
+        );
+        const cx = b.ax + abx * tProj;
+        const cz = b.az + abz * tProj;
+        const distPrev = (prevX - cx) * b.normalX + (prevZ - cz) * b.normalZ;
+        const distNow = (nx - cx) * b.normalX + (nz - cz) * b.normalZ;
+        const movingDownhill = entity.velocity.x * b.normalX + entity.velocity.z * b.normalZ < 0;
+
+        if (
+          movingDownhill &&
+          distPrev >= -0.25 &&
+          distNow <= 0.18 &&
+          Math.hypot(nx - cx, nz - cz) <= 0.48
+        ) {
+          const abLen = Math.sqrt(abLenSq);
+          const tanX = abx / abLen;
+          const tanZ = abz / abLen;
+          const scatter = (Math.random() - 0.5) * 0.22;
+          const uphillOff = 0.17 + Math.random() * 0.08;
+          nx = cx + b.normalX * uphillOff + tanX * scatter;
+          nz = cz + b.normalZ * uphillOff + tanZ * scatter;
+          entity.velocity.multiplyScalar(0.08);
+          trappedByBund = true;
+          break;
+        }
+      }
+    }
 
     // Bounce off playable bounds
     const pad = 0.28;
@@ -907,12 +1275,29 @@ export class CashewManager {
       this.scratchRollAxis.set(entity.velocity.z, 0, -entity.velocity.x).normalize();
       entity.group.rotateOnWorldAxis(this.scratchRollAxis, (speed * dt) / 0.095);
     }
+
+    return trappedByBund;
   }
 
-  public update(dt: number): void {
+  public update(dt: number, hasCatchBunds = false): void {
     const store = this.currentStore;
     const bounds = this.orchard.getPlayableBounds(store.zone);
     const pad = 0.25;
+
+    // Gentle nudge animation for poked dry-leaf mounds
+    for (const mound of store.leafMounds.values()) {
+      if (mound.nudgeTimer > 0) {
+        mound.nudgeTimer = Math.max(0, mound.nudgeTimer - dt);
+        const w = Math.sin((mound.nudgeTimer / 0.25) * Math.PI * 3) * 0.08;
+        mound.mesh.scale.set(
+          mound.baseScale.x * (1 + w),
+          mound.baseScale.y * (1 - w * 0.6),
+          mound.baseScale.z * (1 + w)
+        );
+      } else if (mound.mesh.scale.x !== mound.baseScale.x) {
+        mound.mesh.scale.copy(mound.baseScale);
+      }
+    }
 
     // Update falling / bouncing / rolling cashews only
     for (const id of store.activePhysicsIds) {
@@ -975,10 +1360,17 @@ export class CashewManager {
         entity.rollTimer += dt;
         const slope = this.orchard.getGroundSlope(entity.group.position.x, entity.group.position.z);
         const gMag = Math.hypot(slope.dhdx, slope.dhdz);
-        this.stepDongarRoll(entity, dt, slope.dhdx, slope.dhdz, gMag);
+        const trapped = this.stepDongarRoll(
+          entity,
+          dt,
+          slope.dhdx,
+          slope.dhdz,
+          gMag,
+          hasCatchBunds
+        );
 
         const speed = Math.hypot(entity.velocity.x, entity.velocity.z);
-        if ((speed < 0.08 && gMag < 0.22) || entity.rollTimer >= 3.5) {
+        if (trapped || (speed < 0.08 && gMag < 0.22) || entity.rollTimer >= 3.5) {
           entity.isRolling = false;
           entity.velocity.set(0, 0, 0);
           store.activePhysicsIds.delete(id);
@@ -1013,12 +1405,16 @@ export class CashewManager {
       }
     }
 
-    // Update juice / spark / splat particles
+    // Update juice / spark / splat / dry-leaf scatter particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life += dt;
       p.velocity.y -= p.gravity * dt;
       p.mesh.position.addScaledVector(p.velocity, dt);
+      if (p.isLeaf && p.spinRate) {
+        p.mesh.rotation.x += p.spinRate * dt;
+        p.mesh.rotation.z += p.spinRate * 0.7 * dt;
+      }
       const remain = Math.max(0, 1 - p.life / p.maxLife);
       p.mesh.scale.setScalar(remain);
 

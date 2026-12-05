@@ -23,7 +23,13 @@ export type UpgradeId =
   | 'branch_hook'
   | 'drying_mat'
   | 'multi_prong'
-  | 'jumbo_topli';
+  | 'jumbo_topli'
+  | 'dongar_boots'
+  | 'leaf_sweeper'
+  | 'catch_bunds'
+  | 'rope_pulley'
+  | 'niro_press'
+  | 'drum_roaster';
 
 export interface UpgradeDef {
   id: UpgradeId;
@@ -31,6 +37,7 @@ export interface UpgradeDef {
   cost: number;
   description: string;
   requires?: UpgradeId;
+  section?: 'courtyard' | 'dongar';
 }
 
 export const UPGRADES: UpgradeDef[] = [
@@ -100,18 +107,112 @@ export const UPGRADES: UpgradeDef[] = [
     cost: 750,
     description: 'Increases nail capacity to 10 + mild bonda magnet assist.',
     requires: 'long_nail'
+  },
+  {
+    id: 'dongar_boots',
+    name: 'Grip Dongar Boots',
+    cost: 450,
+    description: 'Cleated hillside traction eliminates uphill climbing drag on steep laterite slopes.',
+    section: 'dongar'
+  },
+  {
+    id: 'leaf_sweeper',
+    name: 'Bamboo Leaf-Sweeper',
+    cost: 650,
+    description: 'Sweeps thick dry-leaf mounds in one stroke, uncovering buried Wild Kaju clusters and Wild Kokum.',
+    section: 'dongar'
+  },
+  {
+    id: 'catch_bunds',
+    name: 'Woven Bamboo Catch-Bunds',
+    cost: 900,
+    description: 'Places low bamboo barriers across hillside gullies to catch rolling cashews in neat piles.',
+    section: 'dongar'
+  },
+  {
+    id: 'rope_pulley',
+    name: 'Hillside Rope-Pulley Chute',
+    cost: 1650,
+    description: 'Strings a gravity cable from the upper ridge to the base crate—dump your topli and zip harvests downhill.',
+    section: 'dongar'
+  },
+  {
+    id: 'niro_press',
+    name: 'Niro Hand Juice Press',
+    cost: 1100,
+    description: 'Presses ripe cashews at the kopi into chilled Niro bottles (2.1× wet value in 15s).',
+    section: 'dongar'
+  },
+  {
+    id: 'drum_roaster',
+    name: 'Iron Drum Roaster',
+    cost: 2200,
+    description: 'Roasts sun-dried cashews over a hearth drum into premium Roasted Kaju (4× base value in 18s).',
+    requires: 'drying_mat',
+    section: 'dongar'
   }
 ];
 
 export const DAY_DURATION_SECONDS = 180; // 3-minute day cycle
 export const DRY_DURATION_SECONDS = 25;
+export const NIRO_PRESS_DURATION_SECONDS = 15;
+export const ROASTER_DURATION_SECONDS = 18;
 export const CASHEWS_PER_KG = 10;
+export const CASHEWS_PER_NIRO_BOTTLE = 5;
 export const WET_PRICE_PER_KG = 80;
 export const DRIED_PRICE_PER_KG = 180;
 export const WILD_WET_PRICE_PER_KG = 160;
 export const WILD_DRIED_PRICE_PER_KG = 360;
+export const NIRO_VALUE_MULTIPLIER = 2.1;
+export const ROASTED_PRICE_PER_KG = WET_PRICE_PER_KG * 4;
+export const WILD_ROASTED_PRICE_PER_KG = WILD_WET_PRICE_PER_KG * 4;
+export const WILD_KOKUM_VALUE = 35;
 export const DEMO_GOAL_RUPEES = 1500;
 export const DONGAR_GOAL_RUPEES = 6500;
+
+export type PulleyTransitState = 'idle' | 'zipping' | 'returning';
+export type MandiBonusId = 'niro_demand' | 'roasted_festival' | 'dried_export' | 'windy_night';
+
+export interface MandiBonusDef {
+  id: MandiBonusId;
+  shortTitle: string;
+  chalkboardLine: string;
+  hudHint: string;
+}
+
+export const MANDI_BONUSES: Record<MandiBonusId, MandiBonusDef> = {
+  niro_demand: {
+    id: 'niro_demand',
+    shortTitle: '+30% Niro Juice Demand',
+    chalkboardLine: '+30% Niro Juice Rate',
+    hudHint: 'Mandi: +30% Niro Juice'
+  },
+  roasted_festival: {
+    id: 'roasted_festival',
+    shortTitle: '+25% Festival Roasted Kaju',
+    chalkboardLine: '+25% Festival Roasted Kaju',
+    hudHint: 'Mandi: +25% Roasted Kaju'
+  },
+  dried_export: {
+    id: 'dried_export',
+    shortTitle: '+25% Sun-Dried Trader Rate',
+    chalkboardLine: '+25% Sun-Dried Trader Rate',
+    hudHint: 'Mandi: +25% Sun-Dried'
+  },
+  windy_night: {
+    id: 'windy_night',
+    shortTitle: 'Windy Night: Extra Wild Bondas',
+    chalkboardLine: 'Windy Night: +Wild Kaju & Mounds',
+    hudHint: 'Mandi: Windy Night (+Wild)'
+  }
+};
+
+const MANDI_BONUS_IDS: MandiBonusId[] = [
+  'niro_demand',
+  'roasted_festival',
+  'dried_export',
+  'windy_night'
+];
 
 const SAVE_STORAGE_KEY = 'konkan_kaju_save_v1';
 const QUALITY_STORAGE_KEY = 'sawant_baug_quality';
@@ -132,6 +233,16 @@ interface SavedData {
   crateWildWetCount?: number;
   matWildDryingCount?: number;
   matWildDriedCount?: number;
+  dongar_boots?: boolean;
+  leaf_sweeper?: boolean;
+  catch_bunds?: boolean;
+  rope_pulley?: boolean;
+  niro_press?: boolean;
+  drum_roaster?: boolean;
+  dongarCompleted?: boolean;
+  dailyMandiBonus?: MandiBonusId | null;
+  pulleyCargoTotal?: number;
+  pulleyCargoWild?: number;
 }
 
 export interface SkeweredCashew {
@@ -144,6 +255,8 @@ export interface DaySaleSummary {
   wetCount: number;
   driedCount: number;
   unfinishedMatCount: number;
+  unfinishedNiroCount: number;
+  unfinishedRoasterCount: number;
   wetKg: number;
   driedKg: number;
   wetEarnings: number;
@@ -151,10 +264,25 @@ export interface DaySaleSummary {
   wildWetCount: number;
   wildDriedCount: number;
   wildUnfinishedMatCount: number;
+  wildUnfinishedNiroCount: number;
+  wildUnfinishedRoasterCount: number;
   wildWetKg: number;
   wildDriedKg: number;
   wildWetEarnings: number;
   wildDriedEarnings: number;
+  niroStdCount: number;
+  niroWildCount: number;
+  niroStdKg: number;
+  niroWildKg: number;
+  niroStdEarnings: number;
+  niroWildEarnings: number;
+  roastedStdCount: number;
+  roastedWildCount: number;
+  roastedStdKg: number;
+  roastedWildKg: number;
+  roastedStdEarnings: number;
+  roastedWildEarnings: number;
+  mandiBonusId: MandiBonusId | null;
   totalKg: number;
   totalEarnings: number;
   unStoredCount: number;
@@ -190,6 +318,41 @@ export class GameState {
   public isNightfall = false;
   public sunsetPromptShown = false;
   public unlocked = new Set<UpgradeId>();
+
+  // Level 2 Dongar Slope upgrades
+  public dongar_boots = false;
+  public leaf_sweeper = false;
+  public catch_bunds = false;
+  public rope_pulley = false;
+  public niro_press = false;
+  public drum_roaster = false;
+
+  // Sprint 2C Processing & Daily Mandi State
+  public niroPressingStandard = 0;
+  public niroPressingWild = 0;
+  public niroPressElapsed = 0;
+  public niroReadyStandard = 0;
+  public niroReadyWild = 0;
+  public niroStoredStandard = 0;
+  public niroStoredWild = 0;
+
+  public roasterActiveStandard = 0;
+  public roasterActiveWild = 0;
+  public roasterElapsed = 0;
+  public roasterReadyStandard = 0;
+  public roasterReadyWild = 0;
+  public roastedStoredStandard = 0;
+  public roastedStoredWild = 0;
+
+  public dailyMandiBonus: MandiBonusId | null = null;
+  public dongarCompleted = false;
+
+  // Hillside Rope-Pulley Chute transit state
+  public pulleyState: PulleyTransitState = 'idle';
+  public pulleyProgress = 0;
+  public pulleyCargoTotal = 0;
+  public pulleyCargoWild = 0;
+  public pulleyCargoItems: CashewItem[] = [];
 
   // Demo Goal & Run Stats
   public totalCashewsSkewered = 0;
@@ -346,6 +509,64 @@ export class GameState {
     return this.unlocked.has('multi_prong');
   }
 
+  public get hasDongarBoots(): boolean {
+    return this.dongar_boots;
+  }
+
+  public get hasLeafSweeper(): boolean {
+    return this.leaf_sweeper;
+  }
+
+  public get hasCatchBunds(): boolean {
+    return this.catch_bunds;
+  }
+
+  public get hasRopePulley(): boolean {
+    return this.rope_pulley;
+  }
+
+  public get hasNiroPress(): boolean {
+    return this.niro_press;
+  }
+
+  public get hasDrumRoaster(): boolean {
+    return this.drum_roaster;
+  }
+
+  public get niroActiveCount(): number {
+    return this.niroPressingStandard + this.niroPressingWild;
+  }
+
+  public get niroReadyCount(): number {
+    return this.niroReadyStandard + this.niroReadyWild;
+  }
+
+  public get niroStoredCount(): number {
+    return this.niroStoredStandard + this.niroStoredWild;
+  }
+
+  public get niroPressRemainingSeconds(): number {
+    if (this.niroActiveCount <= 0) return 0;
+    return Math.max(0, Math.ceil(NIRO_PRESS_DURATION_SECONDS - this.niroPressElapsed));
+  }
+
+  public get roasterActiveCount(): number {
+    return this.roasterActiveStandard + this.roasterActiveWild;
+  }
+
+  public get roasterReadyCount(): number {
+    return this.roasterReadyStandard + this.roasterReadyWild;
+  }
+
+  public get roastedStoredCount(): number {
+    return this.roastedStoredStandard + this.roastedStoredWild;
+  }
+
+  public get roasterRemainingSeconds(): number {
+    if (this.roasterActiveCount <= 0) return 0;
+    return Math.max(0, Math.ceil(ROASTER_DURATION_SECONDS - this.roasterElapsed));
+  }
+
   public get dayProgress(): number {
     return Math.min(1, Math.max(0, this.dayTime / DAY_DURATION_SECONDS));
   }
@@ -359,7 +580,17 @@ export class GameState {
   }
 
   public get sellableCashewsCount(): number {
-    return this.crateWetCount + this.matDryingCount + this.matDriedCount;
+    return (
+      this.crateWetCount +
+      this.matDryingCount +
+      this.matDriedCount +
+      this.niroActiveCount +
+      this.niroReadyCount +
+      this.niroStoredCount +
+      this.roasterActiveCount +
+      this.roasterReadyCount +
+      this.roastedStoredCount
+    );
   }
 
   public get unStoredCashewsCount(): number {
@@ -447,17 +678,35 @@ export class GameState {
       }
     } else if (!this.tutorialCompleted && def.id === 'bamboo_nail' && this.tutorialStep <= 4) {
       this.tutorialStep = 5;
+    } else if (def.id === 'dongar_boots') {
+      this.dongar_boots = true;
+    } else if (def.id === 'leaf_sweeper') {
+      this.leaf_sweeper = true;
+    } else if (def.id === 'catch_bunds') {
+      this.catch_bunds = true;
+    } else if (def.id === 'rope_pulley') {
+      this.rope_pulley = true;
+    } else if (def.id === 'niro_press') {
+      this.niro_press = true;
+    } else if (def.id === 'drum_roaster') {
+      this.drum_roaster = true;
     }
     this.save();
     return true;
   }
 
   /**
-   * Advances daylight and sun-drying timers.
-   * Returns `{ dryCompletedCount, sunsetJustReached }`.
+   * Advances daylight, sun-drying, Niro pressing, and Drum roasting timers.
    */
-  public tick(dt: number): { dryCompletedCount: number; sunsetJustReached: boolean } {
+  public tick(dt: number): {
+    dryCompletedCount: number;
+    niroCompletedCount: number;
+    roasterCompletedCount: number;
+    sunsetJustReached: boolean;
+  } {
     let dryCompletedCount = 0;
+    let niroCompletedCount = 0;
+    let roasterCompletedCount = 0;
     let sunsetJustReached = false;
 
     if (this.dayTime < DAY_DURATION_SECONDS) {
@@ -481,7 +730,31 @@ export class GameState {
       }
     }
 
-    return { dryCompletedCount, sunsetJustReached };
+    if (!this.isNightfall && this.niroActiveCount > 0) {
+      this.niroPressElapsed += dt;
+      if (this.niroPressElapsed >= NIRO_PRESS_DURATION_SECONDS) {
+        niroCompletedCount = this.niroActiveCount;
+        this.niroReadyStandard += this.niroPressingStandard;
+        this.niroReadyWild += this.niroPressingWild;
+        this.niroPressingStandard = 0;
+        this.niroPressingWild = 0;
+        this.niroPressElapsed = 0;
+      }
+    }
+
+    if (!this.isNightfall && this.roasterActiveCount > 0) {
+      this.roasterElapsed += dt;
+      if (this.roasterElapsed >= ROASTER_DURATION_SECONDS) {
+        roasterCompletedCount = this.roasterActiveCount;
+        this.roasterReadyStandard += this.roasterActiveStandard;
+        this.roasterReadyWild += this.roasterActiveWild;
+        this.roasterActiveStandard = 0;
+        this.roasterActiveWild = 0;
+        this.roasterElapsed = 0;
+      }
+    }
+
+    return { dryCompletedCount, niroCompletedCount, roasterCompletedCount, sunsetJustReached };
   }
 
   /**
@@ -608,6 +881,223 @@ export class GameState {
   }
 
   /**
+   * Loads carried/nearby cashews into the Hillside Rope-Pulley Chute for downhill zip.
+   */
+  public startPulleyZip(): { totalCount: number; wildCount: number; items: CashewItem[] } {
+    if (!this.rope_pulley || this.pulleyState !== 'idle') {
+      return { totalCount: 0, wildCount: 0, items: [] };
+    }
+    if (this.skewered.length > 0) {
+      const moved = Math.min(this.skewered.length, Math.max(0, this.carryCapacity - this.bucketCount));
+      const popped = this.skewered.splice(0, moved);
+      for (const item of popped) {
+        this.bucketCashews.push({ colorType: item.colorType, isHeirloom: item.isHeirloom });
+      }
+      this.bucketCount += moved;
+    }
+    if (this.bucketCount <= 0) {
+      return { totalCount: 0, wildCount: 0, items: [] };
+    }
+
+    const totalCount = this.bucketCount;
+    let wildCount = 0;
+    for (const item of this.bucketCashews) {
+      if (item.isHeirloom) wildCount++;
+    }
+    const items = [...this.bucketCashews];
+
+    this.pulleyCargoTotal = totalCount;
+    this.pulleyCargoWild = wildCount;
+    this.pulleyCargoItems = items;
+    this.pulleyState = 'zipping';
+    this.pulleyProgress = 0;
+
+    this.bucketCount = 0;
+    this.bucketCashews = [];
+    this.pendingBucketCount = 0;
+    this.save();
+    return { totalCount, wildCount, items };
+  }
+
+  /**
+   * Credits arriving pulley cargo into the base Field Crate and begins empty return.
+   */
+  public commitPulleyArrival(): number {
+    const delivered = this.pulleyCargoTotal;
+    if (delivered > 0) {
+      this.crateWetCount += delivered;
+      this.crateWildWetCount += this.pulleyCargoWild;
+    }
+    this.pulleyCargoTotal = 0;
+    this.pulleyCargoWild = 0;
+    this.pulleyCargoItems = [];
+    this.pulleyState = 'returning';
+    this.pulleyProgress = 0;
+    this.save();
+    return delivered;
+  }
+
+  /**
+   * Flushes any mid-zip pulley payload directly into the Field Crate so cargo never vanishes.
+   */
+  public flushPulleyCargoToCrate(): number {
+    const delivered = this.pulleyCargoTotal;
+    if (delivered > 0) {
+      this.crateWetCount += delivered;
+      this.crateWildWetCount += this.pulleyCargoWild;
+      this.save();
+    }
+    this.pulleyCargoTotal = 0;
+    this.pulleyCargoWild = 0;
+    this.pulleyCargoItems = [];
+    this.pulleyState = 'idle';
+    this.pulleyProgress = 0;
+    return delivered;
+  }
+
+  /** Instant bonus rupee credit (e.g., foraging Wild Kokum). */
+  public earnInstantRupees(amount: number): void {
+    if (amount <= 0) return;
+    this.balance += amount;
+    this.totalRupeesEarned += amount;
+    this.save();
+  }
+
+  public collectNiroReady(): { totalCashews: number; bottleCount: number } {
+    const totalCashews = this.niroReadyCount;
+    if (totalCashews <= 0) return { totalCashews: 0, bottleCount: 0 };
+    this.niroStoredStandard += this.niroReadyStandard;
+    this.niroStoredWild += this.niroReadyWild;
+    this.niroReadyStandard = 0;
+    this.niroReadyWild = 0;
+    this.save();
+    const bottleCount = Math.max(1, Math.round(totalCashews / CASHEWS_PER_NIRO_BOTTLE));
+    return { totalCashews, bottleCount };
+  }
+
+  public startNiroBatch(allowBucketPull: boolean): number {
+    if (!this.niro_press || this.isNightfall || this.niroActiveCount > 0 || this.niroReadyCount > 0) {
+      return 0;
+    }
+
+    const MAX_BATCH = 30;
+    let remaining = MAX_BATCH;
+    let stdLoaded = 0;
+    let wildLoaded = 0;
+
+    if (allowBucketPull) {
+      if (this.skewered.length > 0) {
+        const moved = Math.min(this.skewered.length, Math.max(0, this.carryCapacity - this.bucketCount));
+        const popped = this.skewered.splice(0, moved);
+        for (const item of popped) {
+          this.bucketCashews.push({ colorType: item.colorType, isHeirloom: item.isHeirloom });
+        }
+        this.bucketCount += moved;
+      }
+
+      if (this.bucketCount > 0) {
+        const takeFromBucket = Math.min(remaining, this.bucketCount);
+        const taken = this.bucketCashews.splice(0, takeFromBucket);
+        for (const item of taken) {
+          if (item.isHeirloom) wildLoaded++;
+          else stdLoaded++;
+        }
+        this.bucketCount = this.bucketCashews.length;
+        remaining -= takeFromBucket;
+      }
+    }
+
+    if (remaining > 0 && this.crateWetCount > 0) {
+      const pullCrate = Math.min(remaining, this.crateWetCount);
+      const wildPull =
+        pullCrate === this.crateWetCount
+          ? this.crateWildWetCount
+          : Math.min(
+              this.crateWildWetCount,
+              Math.round((pullCrate * this.crateWildWetCount) / this.crateWetCount)
+            );
+      const stdPull = pullCrate - wildPull;
+      this.crateWetCount -= pullCrate;
+      this.crateWildWetCount = Math.max(0, this.crateWildWetCount - wildPull);
+      stdLoaded += stdPull;
+      wildLoaded += wildPull;
+    }
+
+    const total = stdLoaded + wildLoaded;
+    if (total <= 0) return 0;
+
+    this.niroPressingStandard = stdLoaded;
+    this.niroPressingWild = wildLoaded;
+    this.niroPressElapsed = 0;
+    this.save();
+    return total;
+  }
+
+  public collectRoasterReady(): number {
+    const total = this.roasterReadyCount;
+    if (total <= 0) return 0;
+    this.roastedStoredStandard += this.roasterReadyStandard;
+    this.roastedStoredWild += this.roasterReadyWild;
+    this.roasterReadyStandard = 0;
+    this.roasterReadyWild = 0;
+    this.save();
+    return total;
+  }
+
+  public startRoasterBatch(): number {
+    if (
+      !this.drum_roaster ||
+      this.isNightfall ||
+      this.roasterActiveCount > 0 ||
+      this.roasterReadyCount > 0
+    ) {
+      return 0;
+    }
+    if (this.matDriedCount <= 0) return 0;
+
+    const pull = Math.min(30, this.matDriedCount);
+    const wildPull =
+      pull === this.matDriedCount
+        ? this.matWildDriedCount
+        : Math.min(
+            this.matWildDriedCount,
+            Math.round((pull * this.matWildDriedCount) / this.matDriedCount)
+          );
+    const stdPull = pull - wildPull;
+    this.matDriedCount -= pull;
+    this.matWildDriedCount = Math.max(0, this.matWildDriedCount - wildPull);
+
+    this.roasterActiveStandard = stdPull;
+    this.roasterActiveWild = wildPull;
+    this.roasterElapsed = 0;
+    this.save();
+    return pull;
+  }
+
+  public rollDailyMandiBonus(avoidRepeat = true): MandiBonusId | null {
+    if (!this.upperTerraceUnlocked) {
+      this.dailyMandiBonus = null;
+      return null;
+    }
+    const candidates =
+      avoidRepeat && this.dailyMandiBonus
+        ? MANDI_BONUS_IDS.filter((id) => id !== this.dailyMandiBonus)
+        : MANDI_BONUS_IDS;
+    const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    this.dailyMandiBonus = picked;
+    return picked;
+  }
+
+  public checkDongarCompleted(): boolean {
+    if (this.upperTerraceUnlocked && !this.dongarCompleted && this.balance >= DONGAR_GOAL_RUPEES) {
+      this.dongarCompleted = true;
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Non-destructive preview of today's Verandah & Drying Mat yield for the Kanta ledger.
    */
   public previewEveningSale(): DaySaleSummary {
@@ -619,28 +1109,77 @@ export class GameState {
     const wildUnfinishedMat = Math.min(this.matDryingCount, this.matWildDryingCount);
     const wildDried = Math.min(this.matDriedCount, this.matWildDriedCount);
 
-    const wetCount = stdCrateWet + stdUnfinishedMat;
-    const driedCount = stdDried;
-    const wildWetCount = wildCrateWet + wildUnfinishedMat;
-    const wildDriedCount = wildDried;
+    // Unfinished Niro press cashews settle at wet rate; unfinished Roaster batches settle at sun-dried rate
+    const unfinishedNiroStd = this.niroPressingStandard;
+    const unfinishedNiroWild = this.niroPressingWild;
+    const unfinishedRoasterStd = this.roasterActiveStandard;
+    const unfinishedRoasterWild = this.roasterActiveWild;
+
+    const wetCount = stdCrateWet + stdUnfinishedMat + unfinishedNiroStd;
+    const driedCount = stdDried + unfinishedRoasterStd;
+    const wildWetCount = wildCrateWet + wildUnfinishedMat + unfinishedNiroWild;
+    const wildDriedCount = wildDried + unfinishedRoasterWild;
+
+    // Include both collected & waiting-on-tray finished batches
+    const niroStdCount = this.niroStoredStandard + this.niroReadyStandard;
+    const niroWildCount = this.niroStoredWild + this.niroReadyWild;
+    const roastedStdCount = this.roastedStoredStandard + this.roasterReadyStandard;
+    const roastedWildCount = this.roastedStoredWild + this.roasterReadyWild;
 
     const wetKg = wetCount / CASHEWS_PER_KG;
     const driedKg = driedCount / CASHEWS_PER_KG;
     const wildWetKg = wildWetCount / CASHEWS_PER_KG;
     const wildDriedKg = wildDriedCount / CASHEWS_PER_KG;
-    const totalKg = wetKg + driedKg + wildWetKg + wildDriedKg;
+    const niroStdKg = niroStdCount / CASHEWS_PER_KG;
+    const niroWildKg = niroWildCount / CASHEWS_PER_KG;
+    const roastedStdKg = roastedStdCount / CASHEWS_PER_KG;
+    const roastedWildKg = roastedWildCount / CASHEWS_PER_KG;
+
+    const totalKg =
+      wetKg +
+      driedKg +
+      wildWetKg +
+      wildDriedKg +
+      niroStdKg +
+      niroWildKg +
+      roastedStdKg +
+      roastedWildKg;
+
+    const bonus = this.upperTerraceUnlocked ? this.dailyMandiBonus : null;
+    const driedMult = bonus === 'dried_export' ? 1.25 : 1.0;
+    const niroMult = bonus === 'niro_demand' ? 1.3 : 1.0;
+    const roastedMult = bonus === 'roasted_festival' ? 1.25 : 1.0;
 
     const wetEarnings = Math.round(wetKg * WET_PRICE_PER_KG);
-    const driedEarnings = Math.round(driedKg * DRIED_PRICE_PER_KG);
+    const driedEarnings = Math.round(driedKg * DRIED_PRICE_PER_KG * driedMult);
     const wildWetEarnings = Math.round(wildWetKg * WILD_WET_PRICE_PER_KG);
-    const wildDriedEarnings = Math.round(wildDriedKg * WILD_DRIED_PRICE_PER_KG);
-    const totalEarnings = wetEarnings + driedEarnings + wildWetEarnings + wildDriedEarnings;
+    const wildDriedEarnings = Math.round(wildDriedKg * WILD_DRIED_PRICE_PER_KG * driedMult);
+    const niroStdEarnings = Math.round(
+      niroStdKg * WET_PRICE_PER_KG * NIRO_VALUE_MULTIPLIER * niroMult
+    );
+    const niroWildEarnings = Math.round(
+      niroWildKg * WILD_WET_PRICE_PER_KG * NIRO_VALUE_MULTIPLIER * niroMult
+    );
+    const roastedStdEarnings = Math.round(roastedStdKg * ROASTED_PRICE_PER_KG * roastedMult);
+    const roastedWildEarnings = Math.round(roastedWildKg * WILD_ROASTED_PRICE_PER_KG * roastedMult);
+
+    const totalEarnings =
+      wetEarnings +
+      driedEarnings +
+      wildWetEarnings +
+      wildDriedEarnings +
+      niroStdEarnings +
+      niroWildEarnings +
+      roastedStdEarnings +
+      roastedWildEarnings;
 
     return {
       day: this.day,
       wetCount,
       driedCount,
       unfinishedMatCount: stdUnfinishedMat,
+      unfinishedNiroCount: unfinishedNiroStd,
+      unfinishedRoasterCount: unfinishedRoasterStd,
       wetKg,
       driedKg,
       wetEarnings,
@@ -648,10 +1187,25 @@ export class GameState {
       wildWetCount,
       wildDriedCount,
       wildUnfinishedMatCount: wildUnfinishedMat,
+      wildUnfinishedNiroCount: unfinishedNiroWild,
+      wildUnfinishedRoasterCount: unfinishedRoasterWild,
       wildWetKg,
       wildDriedKg,
       wildWetEarnings,
       wildDriedEarnings,
+      niroStdCount,
+      niroWildCount,
+      niroStdKg,
+      niroWildKg,
+      niroStdEarnings,
+      niroWildEarnings,
+      roastedStdCount,
+      roastedWildCount,
+      roastedStdKg,
+      roastedWildKg,
+      roastedStdEarnings,
+      roastedWildEarnings,
+      mandiBonusId: bonus,
       totalKg,
       totalEarnings,
       unStoredCount: this.unStoredCashewsCount,
@@ -660,7 +1214,7 @@ export class GameState {
   }
 
   /**
-   * Commits and settles all stored verandah/field cashews at the Evening Kanta Scale.
+   * Commits and settles all stored verandah/kopi cashews at the Evening Kanta Scale.
    */
   public settleEveningSale(): DaySaleSummary {
     const summary = this.previewEveningSale();
@@ -676,6 +1230,20 @@ export class GameState {
     this.crateWildWetCount = 0;
     this.matDriedCount = 0;
     this.matWildDriedCount = 0;
+    this.niroPressingStandard = 0;
+    this.niroPressingWild = 0;
+    this.niroPressElapsed = 0;
+    this.niroReadyStandard = 0;
+    this.niroReadyWild = 0;
+    this.niroStoredStandard = 0;
+    this.niroStoredWild = 0;
+    this.roasterActiveStandard = 0;
+    this.roasterActiveWild = 0;
+    this.roasterElapsed = 0;
+    this.roasterReadyStandard = 0;
+    this.roasterReadyWild = 0;
+    this.roastedStoredStandard = 0;
+    this.roastedStoredWild = 0;
 
     this.balance += summary.totalEarnings;
     this.totalRupeesEarned += summary.totalEarnings;
@@ -698,12 +1266,18 @@ export class GameState {
     this.isNailClogged = false;
     this.bucketState = 'carried';
     this.placedBucketPos.set(0, 0, 0);
+    if (this.upperTerraceUnlocked) {
+      this.rollDailyMandiBonus(true);
+    }
     this.save();
   }
 
   public unlockUpperTerrace(): boolean {
     if (this.balance < DEMO_GOAL_RUPEES) return false;
     this.upperTerraceUnlocked = true;
+    if (!this.dailyMandiBonus) {
+      this.rollDailyMandiBonus(false);
+    }
     this.save();
     return true;
   }
@@ -730,7 +1304,17 @@ export class GameState {
         activeZone: this.activeZone,
         crateWildWetCount: this.crateWildWetCount,
         matWildDryingCount: this.matWildDryingCount,
-        matWildDriedCount: this.matWildDriedCount
+        matWildDriedCount: this.matWildDriedCount,
+        dongar_boots: this.dongar_boots,
+        leaf_sweeper: this.leaf_sweeper,
+        catch_bunds: this.catch_bunds,
+        rope_pulley: this.rope_pulley,
+        niro_press: this.niro_press,
+        drum_roaster: this.drum_roaster,
+        dongarCompleted: this.dongarCompleted,
+        dailyMandiBonus: this.dailyMandiBonus,
+        pulleyCargoTotal: this.pulleyCargoTotal,
+        pulleyCargoWild: this.pulleyCargoWild
       };
       window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
       this.hasSavedGame = true;
@@ -802,6 +1386,47 @@ export class GameState {
         typeof data.matWildDriedCount === 'number' && data.matWildDriedCount >= 0
           ? data.matWildDriedCount
           : 0;
+      this.dongar_boots = Boolean(data.dongar_boots) || this.unlocked.has('dongar_boots');
+      this.leaf_sweeper = Boolean(data.leaf_sweeper) || this.unlocked.has('leaf_sweeper');
+      this.catch_bunds = Boolean(data.catch_bunds) || this.unlocked.has('catch_bunds');
+      this.rope_pulley = Boolean(data.rope_pulley) || this.unlocked.has('rope_pulley');
+      this.niro_press = Boolean(data.niro_press) || this.unlocked.has('niro_press');
+      this.drum_roaster = Boolean(data.drum_roaster) || this.unlocked.has('drum_roaster');
+      if (this.dongar_boots) this.unlocked.add('dongar_boots');
+      if (this.leaf_sweeper) this.unlocked.add('leaf_sweeper');
+      if (this.catch_bunds) this.unlocked.add('catch_bunds');
+      if (this.rope_pulley) this.unlocked.add('rope_pulley');
+      if (this.niro_press) this.unlocked.add('niro_press');
+      if (this.drum_roaster) this.unlocked.add('drum_roaster');
+
+      this.dongarCompleted = Boolean(data.dongarCompleted);
+      this.dailyMandiBonus =
+        data.dailyMandiBonus && MANDI_BONUS_IDS.includes(data.dailyMandiBonus)
+          ? data.dailyMandiBonus
+          : null;
+      if (this.upperTerraceUnlocked && !this.dailyMandiBonus) {
+        this.rollDailyMandiBonus(false);
+      }
+
+      // Credit any saved mid-zip pulley payload cleanly into the crate on reload
+      const savedPulleyTotal =
+        typeof data.pulleyCargoTotal === 'number' && data.pulleyCargoTotal > 0
+          ? data.pulleyCargoTotal
+          : 0;
+      const savedPulleyWild =
+        typeof data.pulleyCargoWild === 'number' && data.pulleyCargoWild > 0
+          ? Math.min(savedPulleyTotal, data.pulleyCargoWild)
+          : 0;
+      if (savedPulleyTotal > 0) {
+        this.crateWetCount += savedPulleyTotal;
+        this.crateWildWetCount += savedPulleyWild;
+      }
+      this.pulleyState = 'idle';
+      this.pulleyProgress = 0;
+      this.pulleyCargoTotal = 0;
+      this.pulleyCargoWild = 0;
+      this.pulleyCargoItems = [];
+
       if (this.crateWildWetCount > this.crateWetCount) this.crateWildWetCount = this.crateWetCount;
       if (this.matWildDryingCount > this.matDryingCount) this.matWildDryingCount = this.matDryingCount;
       if (this.matWildDriedCount > this.matDriedCount) this.matWildDriedCount = this.matDriedCount;
@@ -859,6 +1484,33 @@ export class GameState {
     this.isNightfall = false;
     this.sunsetPromptShown = false;
     this.unlocked.clear();
+    this.dongar_boots = false;
+    this.leaf_sweeper = false;
+    this.catch_bunds = false;
+    this.rope_pulley = false;
+    this.niro_press = false;
+    this.drum_roaster = false;
+    this.niroPressingStandard = 0;
+    this.niroPressingWild = 0;
+    this.niroPressElapsed = 0;
+    this.niroReadyStandard = 0;
+    this.niroReadyWild = 0;
+    this.niroStoredStandard = 0;
+    this.niroStoredWild = 0;
+    this.roasterActiveStandard = 0;
+    this.roasterActiveWild = 0;
+    this.roasterElapsed = 0;
+    this.roasterReadyStandard = 0;
+    this.roasterReadyWild = 0;
+    this.roastedStoredStandard = 0;
+    this.roastedStoredWild = 0;
+    this.dailyMandiBonus = null;
+    this.dongarCompleted = false;
+    this.pulleyState = 'idle';
+    this.pulleyProgress = 0;
+    this.pulleyCargoTotal = 0;
+    this.pulleyCargoWild = 0;
+    this.pulleyCargoItems = [];
     this.totalCashewsSkewered = 0;
     this.totalRupeesEarned = 0;
     this.bestSkewerStreak = 0;

@@ -404,6 +404,28 @@ body,
   color: var(--hud-cream-muted);
 }
 
+.mandi-hud-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: #f3c46b;
+  letter-spacing: 0.01em;
+}
+
+.mandi-rate-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border-radius: 5px;
+  background: rgba(181, 118, 29, 0.11);
+  border: 1px solid rgba(181, 118, 29, 0.35);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ochre);
+}
+
 /* Top-Right Sound Toggle & Airy Paper Checklist */
 .hud-top-right {
   position: fixed;
@@ -1161,10 +1183,30 @@ body,
 
 /* Verandah Workbench — 2-Column Ledger Grid */
 .shop-list {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   border-bottom: 1px solid var(--line-warm);
+}
+
+.shop-grid-section {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.shop-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 4px 8px;
+  border-top: 1px solid var(--line-warm);
+  border-bottom: 1px solid var(--line-warm);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--terracotta);
+  background: rgba(166, 67, 42, 0.04);
 }
 
 .shop-item {
@@ -1369,7 +1411,7 @@ button:focus-visible {
 }
 
 @media (max-width: 680px) {
-  .shop-list,
+  .shop-grid-section,
   .how-to-grid {
     grid-template-columns: 1fr;
   }

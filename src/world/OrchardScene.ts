@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { DEMO_GOAL_RUPEES, GameState, GraphicsQuality, ZoneId } from '../game/GameState';
+import {
+  DEMO_GOAL_RUPEES,
+  GameState,
+  GraphicsQuality,
+  MANDI_BONUSES,
+  MandiBonusId,
+  ZoneId
+} from '../game/GameState';
 
 export type InteractableType =
   | 'crate'
@@ -9,7 +16,20 @@ export type InteractableType =
   | 'scale'
   | 'terrace_gate'
   | 'travel_dongar'
-  | 'travel_courtyard';
+  | 'travel_courtyard'
+  | 'rope_pulley'
+  | 'niro_press'
+  | 'drum_roaster'
+  | 'mandi_board';
+
+export interface CatchBundSegment {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  normalX: number;
+  normalZ: number;
+}
 
 export interface GroundSlope {
   dhdx: number;
@@ -102,6 +122,10 @@ interface ZoneData {
   scalePos: THREE.Vector3;
   terraceGatePos: THREE.Vector3;
   travelSignPos: THREE.Vector3;
+  pulleyPos: THREE.Vector3;
+  niroPressPos: THREE.Vector3;
+  drumRoasterPos: THREE.Vector3;
+  mandiBoardPos: THREE.Vector3;
   lanternLights: THREE.PointLight[];
   palmSways: PalmSway[];
   leafInst: THREE.InstancedMesh | null;
@@ -160,6 +184,67 @@ export class OrchardScene {
   private terraceBarPivot!: THREE.Group;
   private courtyardTravelSignGroup!: THREE.Group;
   private tutorialMarkerGroup!: THREE.Group;
+
+  // Sprint 2B Dongar Slope structures
+  private dongarCatchBundsGroup!: THREE.Group;
+  public readonly catchBundSegments: CatchBundSegment[] = [];
+  private dongarPulleyGroup!: THREE.Group;
+  private pulleyCartGroup!: THREE.Group;
+  private pulleyCartCashewGroup!: THREE.Group;
+  private pulleyCurve!: THREE.QuadraticBezierCurve3;
+  private readonly pulleyPosScratch = new THREE.Vector3();
+
+  // Sprint 2C Verandah / Kopi Processing, Morning Mandi Chalkboard & Restored Cart
+  private dongarNiroPressGroup!: THREE.Group;
+  private niroScrewGroup!: THREE.Group;
+  private niroTrayBottlesGroup!: THREE.Group;
+  private niroTrayBottleMeshes: THREE.Object3D[] = [];
+  private niroActiveAnimPhase = 0;
+
+  private dongarRoasterGroup!: THREE.Group;
+  private roasterDrumGroup!: THREE.Group;
+  private roasterEmberMat!: THREE.MeshStandardMaterial;
+  private roasterTrayCashewsGroup!: THREE.Group;
+  private roasterActiveAnimPhase = 0;
+
+  private dongarMandiCartGroup!: THREE.Group;
+  private courtyardMandiBoardGroup!: THREE.Group;
+  private dongarMandiBoardGroup!: THREE.Group;
+  private mandiBoardCanvas!: HTMLCanvasElement;
+  private mandiBoardTex!: THREE.CanvasTexture;
+  private mandiBoardFaceMat!: THREE.MeshLambertMaterial;
+  private lastChalkboardKey = '';
+
+  public readonly niroPressCollider: ColliderBox = {
+    minX: -6.75,
+    maxX: -5.25,
+    minZ: 13.55,
+    maxZ: 14.85
+  };
+  public readonly drumRoasterCollider: ColliderBox = {
+    minX: -9.2,
+    maxX: -7.6,
+    minZ: 13.3,
+    maxZ: 14.7
+  };
+  public readonly mandiCartCollider: ColliderBox = {
+    minX: 11.7,
+    maxX: 15.9,
+    minZ: 12.9,
+    maxZ: 16.7
+  };
+  public readonly dongarMandiBoardCollider: ColliderBox = {
+    minX: 5.2,
+    maxX: 6.2,
+    minZ: 13.3,
+    maxZ: 14.1
+  };
+  public readonly courtyardMandiBoardCollider: ColliderBox = {
+    minX: 12.4,
+    maxX: 13.4,
+    minZ: 15.4,
+    maxZ: 16.2
+  };
 
   private readonly scratchDummy = new THREE.Object3D();
   private readonly scratchSunDir = new THREE.Vector3();
@@ -240,6 +325,18 @@ export class OrchardScene {
   public get travelSignPos(): THREE.Vector3 {
     return this.currentZone.travelSignPos;
   }
+  public get pulleyPos(): THREE.Vector3 {
+    return this.currentZone.pulleyPos;
+  }
+  public get niroPressPos(): THREE.Vector3 {
+    return this.currentZone.niroPressPos;
+  }
+  public get drumRoasterPos(): THREE.Vector3 {
+    return this.currentZone.drumRoasterPos;
+  }
+  public get mandiBoardPos(): THREE.Vector3 {
+    return this.currentZone.mandiBoardPos;
+  }
 
   constructor() {
     this.scene = new THREE.Scene();
@@ -255,7 +352,11 @@ export class OrchardScene {
       matPos: new THREE.Vector3(5.2, 0, 14.3),
       scalePos: new THREE.Vector3(10.8, 0, 16.5),
       terraceGatePos: new THREE.Vector3(0, 0, -25.8),
-      travelSignPos: new THREE.Vector3(2.5, 0, -24.9)
+      travelSignPos: new THREE.Vector3(2.5, 0, -24.9),
+      pulleyPos: new THREE.Vector3(0, 0, 9999),
+      niroPressPos: new THREE.Vector3(0, 0, 9999),
+      drumRoasterPos: new THREE.Vector3(0, 0, 9999),
+      mandiBoardPos: new THREE.Vector3(12.9, 0, 15.8)
     });
 
     this.dongarData = this.createZoneData('dongar', {
@@ -268,7 +369,11 @@ export class OrchardScene {
       matPos: new THREE.Vector3(3.0, 0, 13.0),
       scalePos: new THREE.Vector3(7.6, 0, 14.4),
       terraceGatePos: new THREE.Vector3(9.4, 0, 16.2),
-      travelSignPos: new THREE.Vector3(9.4, 0, 16.2)
+      travelSignPos: new THREE.Vector3(9.4, 0, 16.2),
+      pulleyPos: new THREE.Vector3(-4.2, this.getDongarWorldHeight(-4.2, -25.0), -25.0),
+      niroPressPos: new THREE.Vector3(-6.0, 0, 14.2),
+      drumRoasterPos: new THREE.Vector3(-8.4, 0, 14.0),
+      mandiBoardPos: new THREE.Vector3(5.7, 0, 13.7)
     });
 
     this.scene.add(this.courtyardData.root);
@@ -308,6 +413,10 @@ export class OrchardScene {
       scalePos: THREE.Vector3;
       terraceGatePos: THREE.Vector3;
       travelSignPos: THREE.Vector3;
+      pulleyPos: THREE.Vector3;
+      niroPressPos: THREE.Vector3;
+      drumRoasterPos: THREE.Vector3;
+      mandiBoardPos: THREE.Vector3;
     }
   ): ZoneData {
     const root = new THREE.Group();
@@ -335,6 +444,10 @@ export class OrchardScene {
       scalePos: cfg.scalePos,
       terraceGatePos: cfg.terraceGatePos,
       travelSignPos: cfg.travelSignPos,
+      pulleyPos: cfg.pulleyPos,
+      niroPressPos: cfg.niroPressPos,
+      drumRoasterPos: cfg.drumRoasterPos,
+      mandiBoardPos: cfg.mandiBoardPos,
       lanternLights: [],
       palmSways: [],
       leafInst: null,
@@ -1970,6 +2083,13 @@ export class OrchardScene {
       z: this.currentZone.travelSignPos.z,
       radius: 0.32
     });
+
+    // Morning Mandi Chalkboard Slate beside Level 1 Gate Kanta (shown once Dongar is unlocked)
+    this.initMandiChalkboardTexture();
+    this.courtyardMandiBoardGroup = this.createMandiChalkboardMesh(-0.52);
+    this.courtyardMandiBoardGroup.position.copy(this.currentZone.mandiBoardPos);
+    this.courtyardMandiBoardGroup.visible = false;
+    this.currentZone.root.add(this.courtyardMandiBoardGroup);
   }
 
   private createTrailSignpost(
@@ -3495,7 +3615,701 @@ export class OrchardScene {
     this.buildDongarTerrainAndValley();
     this.buildDongarKopiClearing();
     this.buildDongarTrees();
+    this.buildDongarCatchBunds();
+    this.buildDongarRopePulley();
+    this.buildDongarNiroPress();
+    this.buildDongarDrumRoaster();
+    this.buildDongarMandiCart();
+    this.dongarMandiBoardGroup = this.createMandiChalkboardMesh(-0.28);
+    this.dongarMandiBoardGroup.position.copy(this.currentZone.mandiBoardPos);
+    this.dongarMandiBoardGroup.visible = false;
+    this.currentZone.root.add(this.dongarMandiBoardGroup);
     this.buildDongarFoliageAndMotes();
+  }
+
+  private initMandiChalkboardTexture(): void {
+    if (this.mandiBoardCanvas) return;
+    this.mandiBoardCanvas = document.createElement('canvas');
+    this.mandiBoardCanvas.width = 512;
+    this.mandiBoardCanvas.height = 256;
+    this.mandiBoardTex = new THREE.CanvasTexture(this.mandiBoardCanvas);
+    this.mandiBoardTex.colorSpace = THREE.SRGBColorSpace;
+    this.mandiBoardFaceMat = new THREE.MeshLambertMaterial({ map: this.mandiBoardTex });
+    this.drawChalkboardCanvas(1, null);
+  }
+
+  private drawChalkboardCanvas(day: number, bonusId: MandiBonusId | null): void {
+    const ctx = this.mandiBoardCanvas.getContext('2d')!;
+    ctx.fillStyle = '#252A26';
+    ctx.fillRect(0, 0, 512, 256);
+
+    ctx.fillStyle = 'rgba(245, 239, 230, 0.035)';
+    ctx.fillRect(16, 16, 480, 224);
+
+    ctx.strokeStyle = 'rgba(245, 239, 230, 0.32)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(14, 14, 484, 228);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#D89C3C';
+    ctx.font = '600 22px "DM Sans", "Segoe UI", sans-serif';
+    ctx.fillText(`SAWANT BAUG MANDI · DAY ${day}`, 256, 56);
+
+    ctx.strokeStyle = 'rgba(216, 156, 60, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(70, 74);
+    ctx.lineTo(442, 74);
+    ctx.stroke();
+
+    ctx.fillStyle = '#F5EFE6';
+    ctx.font = 'bold 30px Georgia, serif';
+    const headline = bonusId ? MANDI_BONUSES[bonusId].chalkboardLine : 'Standard Konkan Mandi Rates';
+    ctx.fillText(headline, 256, 134);
+
+    ctx.fillStyle = 'rgba(245, 239, 230, 0.78)';
+    ctx.font = '500 20px "DM Sans", "Segoe UI", sans-serif';
+    const subline = bonusId
+      ? bonusId === 'windy_night'
+        ? 'Extra Wild Dongar Kaju & Leaf Mounds Today'
+        : 'Bonus applies automatically at Evening Kanta'
+      : 'Collect Wet, Dried, Niro & Roasted Kaju';
+    ctx.fillText(subline, 256, 190);
+
+    this.mandiBoardTex.needsUpdate = true;
+  }
+
+  public syncMandiChalkboard(gameState: GameState): void {
+    const key = `${gameState.day}|${gameState.dailyMandiBonus ?? 'none'}|${gameState.upperTerraceUnlocked}|${this.activeZone}`;
+    if (key === this.lastChalkboardKey) return;
+    this.lastChalkboardKey = key;
+
+    const showBoard = gameState.upperTerraceUnlocked || gameState.activeZone === 'dongar';
+    if (this.courtyardMandiBoardGroup) {
+      this.courtyardMandiBoardGroup.visible = showBoard;
+    }
+    if (this.dongarMandiBoardGroup) {
+      this.dongarMandiBoardGroup.visible = showBoard;
+    }
+    if (showBoard && this.mandiBoardCanvas) {
+      this.drawChalkboardCanvas(gameState.day, gameState.dailyMandiBonus);
+    }
+  }
+
+  private createMandiChalkboardMesh(yaw: number): THREE.Group {
+    const group = new THREE.Group();
+    group.rotation.y = yaw;
+
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x5c3a21 });
+    const frameGeos: THREE.BufferGeometry[] = [];
+    const pushPart = (geo: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0) => {
+      this.scratchDummy.position.set(x, y, z);
+      this.scratchDummy.rotation.set(rx, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      frameGeos.push(this.bakeStaticPart(geo, this.scratchDummy.matrix, false));
+    };
+
+    pushPart(new THREE.BoxGeometry(0.09, 1.85, 0.09), -0.56, 0.9, -0.05, 0.14);
+    pushPart(new THREE.BoxGeometry(0.09, 1.85, 0.09), 0.56, 0.9, -0.05, 0.14);
+    pushPart(new THREE.BoxGeometry(0.08, 1.68, 0.08), 0, 0.82, -0.34, -0.3);
+    pushPart(new THREE.BoxGeometry(1.42, 0.9, 0.07), 0, 1.44, 0.02, 0);
+
+    const frameMesh = new THREE.Mesh(this.mergeBakedGeometries(frameGeos)!, frameMat);
+    frameMesh.castShadow = true;
+    frameMesh.receiveShadow = true;
+    frameMesh.userData.interactable = 'mandi_board' satisfies InteractableType;
+    group.add(frameMesh);
+    this.interactables.push(frameMesh);
+
+    const slate = new THREE.Mesh(new THREE.PlaneGeometry(1.26, 0.72), this.mandiBoardFaceMat);
+    slate.position.set(0, 1.44, 0.06);
+    slate.castShadow = false;
+    slate.receiveShadow = false;
+    slate.userData.interactable = 'mandi_board' satisfies InteractableType;
+    group.add(slate);
+    this.interactables.push(slate);
+
+    return group;
+  }
+
+  private buildDongarNiroPress(): void {
+    this.dongarNiroPressGroup = new THREE.Group();
+    this.dongarNiroPressGroup.visible = false;
+    this.dongarNiroPressGroup.position.copy(this.dongarData.niroPressPos);
+
+    const teakMat = new THREE.MeshLambertMaterial({ color: 0x6a4326 });
+    const stoneMat = new THREE.MeshLambertMaterial({ color: 0x7a3827 });
+    const ironMat = new THREE.MeshLambertMaterial({ color: 0x3b3d42 });
+    const brassMat = new THREE.MeshLambertMaterial({ color: 0xd19c34 });
+    const bottleGlassMat = new THREE.MeshLambertMaterial({ color: 0xd9a13b });
+    const corkMat = new THREE.MeshLambertMaterial({ color: 0x9b6e3d });
+
+    const teakGeos: THREE.BufferGeometry[] = [];
+    const stoneGeos: THREE.BufferGeometry[] = [];
+    const pushPart = (arr: THREE.BufferGeometry[], geo: THREE.BufferGeometry, x: number, y: number, z: number) => {
+      this.scratchDummy.position.set(x, y, z);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      arr.push(this.bakeStaticPart(geo, this.scratchDummy.matrix, false));
+    };
+
+    pushPart(stoneGeos, new THREE.BoxGeometry(1.45, 0.24, 1.1), 0, 0.12, 0);
+    pushPart(stoneGeos, new THREE.BoxGeometry(0.95, 0.44, 0.75), 0, 0.46, 0);
+
+    pushPart(teakGeos, new THREE.BoxGeometry(0.14, 1.25, 0.16), -0.44, 0.86, 0);
+    pushPart(teakGeos, new THREE.BoxGeometry(0.14, 1.25, 0.16), 0.44, 0.86, 0);
+    pushPart(teakGeos, new THREE.BoxGeometry(1.12, 0.16, 0.22), 0, 1.5, 0);
+    pushPart(teakGeos, new THREE.CylinderGeometry(0.32, 0.28, 0.26, 10), 0, 0.81, 0);
+    pushPart(teakGeos, new THREE.BoxGeometry(0.62, 0.56, 0.62), 0.72, 0.28, 0.1);
+
+    const stoneMesh = new THREE.Mesh(this.mergeBakedGeometries(stoneGeos)!, stoneMat);
+    stoneMesh.castShadow = true;
+    stoneMesh.receiveShadow = true;
+    stoneMesh.userData.interactable = 'niro_press' satisfies InteractableType;
+    this.dongarNiroPressGroup.add(stoneMesh);
+
+    const teakMesh = new THREE.Mesh(this.mergeBakedGeometries(teakGeos)!, teakMat);
+    teakMesh.castShadow = true;
+    teakMesh.receiveShadow = true;
+    teakMesh.userData.interactable = 'niro_press' satisfies InteractableType;
+    this.dongarNiroPressGroup.add(teakMesh);
+
+    const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.028, 0.22, 6), brassMat);
+    spout.rotation.x = Math.PI / 2 - 0.15;
+    spout.position.set(0.12, 0.72, 0.34);
+    spout.castShadow = false;
+    spout.receiveShadow = false;
+    spout.userData.interactable = 'niro_press' satisfies InteractableType;
+    this.dongarNiroPressGroup.add(spout);
+
+    this.niroScrewGroup = new THREE.Group();
+    this.niroScrewGroup.position.set(0, 1.18, 0);
+    const screwRod = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.82, 8), ironMat);
+    screwRod.position.y = 0.2;
+    const crossBar = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.76, 7), teakMat);
+    crossBar.rotation.z = Math.PI / 2;
+    crossBar.position.y = 0.54;
+    const platen = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.08, 10), teakMat);
+    platen.position.y = -0.18;
+    this.niroScrewGroup.add(screwRod, crossBar, platen);
+    this.dongarNiroPressGroup.add(this.niroScrewGroup);
+
+    this.niroTrayBottlesGroup = new THREE.Group();
+    this.niroTrayBottlesGroup.position.set(0.72, 0.57, 0.1);
+    this.niroTrayBottlesGroup.visible = false;
+    this.niroTrayBottleMeshes = [];
+    for (let i = 0; i < 6; i++) {
+      const col = i % 3;
+      const row = Math.floor(i / 3);
+      const bGroup = new THREE.Group();
+      bGroup.position.set((col - 1) * 0.16, 0, (row - 0.5) * 0.22);
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.052, 0.22, 7), bottleGlassMat);
+      body.position.y = 0.11;
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.032, 0.08, 6), bottleGlassMat);
+      neck.position.y = 0.25;
+      const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.018, 0.03, 6), corkMat);
+      cork.position.y = 0.3;
+      body.castShadow = false;
+      body.receiveShadow = false;
+      neck.castShadow = false;
+      neck.receiveShadow = false;
+      cork.castShadow = false;
+      cork.receiveShadow = false;
+      bGroup.add(body, neck, cork);
+      this.niroTrayBottlesGroup.add(bGroup);
+      this.niroTrayBottleMeshes.push(bGroup);
+    }
+    this.dongarNiroPressGroup.add(this.niroTrayBottlesGroup);
+
+    const hitProxy = new THREE.Mesh(
+      new THREE.BoxGeometry(1.65, 1.75, 1.25),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitProxy.position.set(0.15, 0.88, 0);
+    hitProxy.userData.interactable = 'niro_press' satisfies InteractableType;
+    this.dongarNiroPressGroup.add(hitProxy);
+
+    this.interactables.push(stoneMesh, teakMesh, spout, hitProxy);
+    this.currentZone.root.add(this.dongarNiroPressGroup);
+  }
+
+  private buildDongarDrumRoaster(): void {
+    this.dongarRoasterGroup = new THREE.Group();
+    this.dongarRoasterGroup.visible = false;
+    this.dongarRoasterGroup.position.copy(this.dongarData.drumRoasterPos);
+
+    const lateriteMat = new THREE.MeshLambertMaterial({ color: 0x783524 });
+    const teakMat = new THREE.MeshLambertMaterial({ color: 0x623e22 });
+    const ironMat = new THREE.MeshLambertMaterial({ color: 0x2f3237 });
+    const roastedNutMat = new THREE.MeshLambertMaterial({ color: 0xc27b32 });
+
+    const hearthGeos: THREE.BufferGeometry[] = [];
+    const trayGeos: THREE.BufferGeometry[] = [];
+    const pushPart = (arr: THREE.BufferGeometry[], geo: THREE.BufferGeometry, x: number, y: number, z: number) => {
+      this.scratchDummy.position.set(x, y, z);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      arr.push(this.bakeStaticPart(geo, this.scratchDummy.matrix, false));
+    };
+
+    pushPart(hearthGeos, new THREE.BoxGeometry(1.28, 0.22, 0.95), 0, 0.11, 0);
+    pushPart(hearthGeos, new THREE.BoxGeometry(0.18, 0.68, 0.85), -0.52, 0.56, 0);
+    pushPart(hearthGeos, new THREE.BoxGeometry(0.18, 0.68, 0.85), 0.52, 0.56, 0);
+    pushPart(hearthGeos, new THREE.BoxGeometry(1.16, 0.58, 0.16), 0, 0.5, -0.35);
+
+    pushPart(trayGeos, new THREE.BoxGeometry(0.68, 0.52, 0.68), -0.82, 0.26, 0.05);
+
+    const hearthMesh = new THREE.Mesh(this.mergeBakedGeometries(hearthGeos)!, lateriteMat);
+    hearthMesh.castShadow = true;
+    hearthMesh.receiveShadow = true;
+    hearthMesh.userData.interactable = 'drum_roaster' satisfies InteractableType;
+    this.dongarRoasterGroup.add(hearthMesh);
+
+    const trayMesh = new THREE.Mesh(this.mergeBakedGeometries(trayGeos)!, teakMat);
+    trayMesh.castShadow = true;
+    trayMesh.receiveShadow = true;
+    trayMesh.userData.interactable = 'drum_roaster' satisfies InteractableType;
+    this.dongarRoasterGroup.add(trayMesh);
+
+    this.roasterEmberMat = new THREE.MeshStandardMaterial({
+      color: 0x3b1f16,
+      emissive: 0xff5a1f,
+      emissiveIntensity: 0,
+      roughness: 0.9
+    });
+    const emberGeo = new THREE.DodecahedronGeometry(0.14, 0);
+    const emberPositions: [number, number, number][] = [
+      [-0.22, 0.27, 0.06],
+      [0.02, 0.28, 0.1],
+      [0.24, 0.26, 0.02],
+      [-0.1, 0.25, -0.12],
+      [0.14, 0.27, -0.1]
+    ];
+    for (const [ex, ey, ez] of emberPositions) {
+      const ember = new THREE.Mesh(emberGeo, this.roasterEmberMat);
+      ember.position.set(ex, ey, ez);
+      ember.scale.set(1.2, 0.55, 1.1);
+      ember.castShadow = false;
+      ember.receiveShadow = false;
+      this.dongarRoasterGroup.add(ember);
+    }
+
+    this.roasterDrumGroup = new THREE.Group();
+    this.roasterDrumGroup.position.set(0, 0.86, 0.04);
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.8, 12), ironMat);
+    drum.rotation.z = Math.PI / 2;
+    drum.castShadow = true;
+    const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1.32, 8), ironMat);
+    axle.rotation.z = Math.PI / 2;
+    const crankArm = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.24, 0.05), ironMat);
+    crankArm.position.set(0.66, 0.1, 0);
+    const crankHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.16, 6), teakMat);
+    crankHandle.rotation.z = Math.PI / 2;
+    crankHandle.position.set(0.75, 0.2, 0);
+    this.roasterDrumGroup.add(drum, axle, crankArm, crankHandle);
+    this.dongarRoasterGroup.add(this.roasterDrumGroup);
+
+    this.roasterTrayCashewsGroup = new THREE.Group();
+    this.roasterTrayCashewsGroup.position.set(-0.82, 0.54, 0.05);
+    this.roasterTrayCashewsGroup.visible = false;
+    const nutGeo = new THREE.SphereGeometry(0.055, 5, 4);
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const r = i < 4 ? 0.06 : 0.17;
+      const nut = new THREE.Mesh(nutGeo, roastedNutMat);
+      nut.position.set(Math.cos(a) * r, i < 4 ? 0.04 : 0.015, Math.sin(a) * r);
+      nut.scale.set(1.3, 0.75, 0.95);
+      nut.castShadow = false;
+      nut.receiveShadow = false;
+      this.roasterTrayCashewsGroup.add(nut);
+    }
+    this.dongarRoasterGroup.add(this.roasterTrayCashewsGroup);
+
+    const hitProxy = new THREE.Mesh(
+      new THREE.BoxGeometry(2.1, 1.35, 1.15),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitProxy.position.set(-0.22, 0.68, 0);
+    hitProxy.userData.interactable = 'drum_roaster' satisfies InteractableType;
+    this.dongarRoasterGroup.add(hitProxy);
+
+    this.interactables.push(hearthMesh, trayMesh, hitProxy);
+    this.currentZone.root.add(this.dongarRoasterGroup);
+  }
+
+  private buildDongarMandiCart(): void {
+    this.dongarMandiCartGroup = new THREE.Group();
+    this.dongarMandiCartGroup.visible = false;
+    const cx = 13.8;
+    const cz = 14.8;
+    const cy = this.getDongarWorldHeight(cx, cz);
+    this.dongarMandiCartGroup.position.set(cx, cy - 0.04, cz);
+    this.dongarMandiCartGroup.rotation.y = -0.72;
+
+    const cabMat = new THREE.MeshLambertMaterial({ color: 0x2d6b53 });
+    const trimMat = new THREE.MeshLambertMaterial({ color: 0xa6432a });
+    const woodMat = new THREE.MeshLambertMaterial({ color: 0x6f4826 });
+    const tireMat = new THREE.MeshLambertMaterial({ color: 0x242220 });
+    const sackMat = new THREE.MeshLambertMaterial({ color: 0xc8a26a });
+    const marigoldMat = new THREE.MeshLambertMaterial({ color: 0xe89b1e });
+    const glassMat = new THREE.MeshLambertMaterial({ color: 0xbfd8e2 });
+
+    const cabGeos: THREE.BufferGeometry[] = [];
+    const trimGeos: THREE.BufferGeometry[] = [];
+    const woodGeos: THREE.BufferGeometry[] = [];
+    const tireGeos: THREE.BufferGeometry[] = [];
+    const sackGeos: THREE.BufferGeometry[] = [];
+    const marigoldGeos: THREE.BufferGeometry[] = [];
+
+    const pushPart = (
+      arr: THREE.BufferGeometry[],
+      geo: THREE.BufferGeometry,
+      x: number,
+      y: number,
+      z: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ) => {
+      this.scratchDummy.position.set(x, y, z);
+      this.scratchDummy.rotation.set(rx, ry, rz);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      arr.push(this.bakeStaticPart(geo, this.scratchDummy.matrix, false));
+    };
+
+    pushPart(cabGeos, new THREE.BoxGeometry(1.56, 0.34, 3.2), 0, 0.56, 0);
+    pushPart(cabGeos, new THREE.BoxGeometry(1.48, 1.18, 1.08), 0, 1.32, 0.96);
+    pushPart(cabGeos, new THREE.BoxGeometry(1.54, 0.14, 1.2), 0, 1.94, 0.96);
+    pushPart(trimGeos, new THREE.BoxGeometry(1.54, 0.24, 1.14), 0, 0.85, 0.98);
+
+    pushPart(tireGeos, new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12), 0, 0.32, 1.24, 0, 0, Math.PI / 2);
+    pushPart(tireGeos, new THREE.CylinderGeometry(0.36, 0.36, 0.24, 12), -0.82, 0.36, -0.95, 0, 0, Math.PI / 2);
+    pushPart(tireGeos, new THREE.CylinderGeometry(0.36, 0.36, 0.24, 12), 0.82, 0.36, -0.95, 0, 0, Math.PI / 2);
+
+    pushPart(woodGeos, new THREE.BoxGeometry(1.62, 0.1, 2.02), 0, 0.76, -0.58);
+    pushPart(woodGeos, new THREE.BoxGeometry(0.1, 0.56, 2.0), -0.76, 1.06, -0.58);
+    pushPart(woodGeos, new THREE.BoxGeometry(0.1, 0.56, 2.0), 0.76, 1.06, -0.58);
+    pushPart(woodGeos, new THREE.BoxGeometry(1.62, 0.52, 0.1), 0, 1.04, -1.54);
+
+    const sackPositions: [number, number, number, number][] = [
+      [-0.35, 1.02, -0.3, 0.1],
+      [0.32, 1.02, -0.35, -0.15],
+      [-0.32, 1.02, -0.98, -0.12],
+      [0.34, 1.02, -1.02, 0.2],
+      [0, 1.38, -0.62, 0.08]
+    ];
+    for (const [sx, sy, sz, ry] of sackPositions) {
+      pushPart(sackGeos, new THREE.BoxGeometry(0.62, 0.42, 0.56), sx, sy, sz, 0, ry, 0);
+    }
+
+    for (let i = -3; i <= 3; i++) {
+      pushPart(
+        marigoldGeos,
+        new THREE.DodecahedronGeometry(0.08, 0),
+        i * 0.2,
+        1.82 - Math.abs(i) * 0.035,
+        1.56
+      );
+    }
+
+    const addPart = (geos: THREE.BufferGeometry[], mat: THREE.Material, cast: boolean, rec: boolean) => {
+      const merged = this.mergeBakedGeometries(geos);
+      if (!merged) return;
+      const m = new THREE.Mesh(merged, mat);
+      m.castShadow = cast;
+      m.receiveShadow = rec;
+      this.dongarMandiCartGroup.add(m);
+    };
+
+    addPart(cabGeos, cabMat, true, true);
+    addPart(trimGeos, trimMat, false, false);
+    addPart(woodGeos, woodMat, true, true);
+    addPart(tireGeos, tireMat, true, false);
+    addPart(sackGeos, sackMat, false, false);
+    addPart(marigoldGeos, marigoldMat, false, false);
+
+    const windshield = new THREE.Mesh(new THREE.PlaneGeometry(1.22, 0.54), glassMat);
+    windshield.position.set(0, 1.44, 1.51);
+    windshield.castShadow = false;
+    windshield.receiveShadow = false;
+    this.dongarMandiCartGroup.add(windshield);
+
+    this.currentZone.root.add(this.dongarMandiCartGroup);
+  }
+
+  private buildDongarCatchBunds(): void {
+    this.dongarCatchBundsGroup = new THREE.Group();
+    this.dongarCatchBundsGroup.visible = false;
+
+    const stakeMat = new THREE.MeshLambertMaterial({ color: 0x5d3d24 });
+    const weaveMat = new THREE.MeshLambertMaterial({ color: 0xb58d4b });
+    const stakeGeos: THREE.BufferGeometry[] = [];
+    const weaveGeos: THREE.BufferGeometry[] = [];
+
+    // 5 curved low bamboo catch-bunds across the 2 rain gullies & mid-slope drop
+    const bundDefs: { cx: number; cz: number; width: number; yaw: number; curveSag: number }[] = [
+      { cx: -6.8, cz: -19.5, width: 5.2, yaw: 0.08, curveSag: 0.65 },
+      { cx: -6.4, cz: -4.5, width: 5.8, yaw: -0.06, curveSag: 0.72 },
+      { cx: 6.4, cz: -20.5, width: 5.2, yaw: -0.08, curveSag: 0.65 },
+      { cx: 6.0, cz: -5.0, width: 5.8, yaw: 0.06, curveSag: 0.72 },
+      { cx: 0.2, cz: -13.0, width: 4.8, yaw: 0.0, curveSag: 0.58 }
+    ];
+
+    const lookAtVec = new THREE.Vector3();
+    for (const def of bundDefs) {
+      const segCount = 3;
+      const pts: { x: number; z: number }[] = [];
+      const cosY = Math.cos(def.yaw);
+      const sinY = Math.sin(def.yaw);
+
+      for (let i = 0; i <= segCount; i++) {
+        const u = i / segCount - 0.5; // -0.5..0.5
+        const lx = u * def.width;
+        // Bow slightly downhill in the middle (+z) to funnel & pocket rolling nuts
+        const lz = (1 - 4 * u * u) * def.curveSag;
+        const wx = def.cx + lx * cosY - lz * sinY;
+        const wz = def.cz + lx * sinY + lz * cosY;
+        pts.push({ x: wx, z: wz });
+      }
+
+      // Vertical wooden stakes seated -0.45m below ground at each node
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const gy = this.getDongarWorldHeight(p.x, p.z);
+        const stakeH = 0.88;
+        this.scratchDummy.position.set(p.x, gy - 0.45 + stakeH * 0.5, p.z);
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1, 1, 1);
+        this.scratchDummy.updateMatrix();
+        stakeGeos.push(
+          this.bakeStaticPart(
+            new THREE.CylinderGeometry(0.042, 0.055, stakeH, 6),
+            this.scratchDummy.matrix,
+            false
+          )
+        );
+      }
+
+      // Horizontal woven bamboo rails & physics interception segments
+      for (let i = 0; i < segCount; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const ya = this.getDongarWorldHeight(a.x, a.z);
+        const yb = this.getDongarWorldHeight(b.x, b.z);
+        const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+
+        // Uphill normal (pointing roughly -Z)
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        let nx = dz / (segLen || 1);
+        let nz = -dx / (segLen || 1);
+        if (nz > 0) {
+          nx = -nx;
+          nz = -nz;
+        }
+        this.catchBundSegments.push({
+          ax: a.x,
+          az: a.z,
+          bx: b.x,
+          bz: b.z,
+          normalX: nx,
+          normalZ: nz
+        });
+
+        // 2 stacked woven bamboo courses (~0.36m total height)
+        for (const hOff of [0.11, 0.27]) {
+          const ax3 = a.x;
+          const ay3 = ya + hOff;
+          const az3 = a.z;
+          const bx3 = b.x;
+          const by3 = yb + hOff;
+          const bz3 = b.z;
+          const fullLen = Math.hypot(bx3 - ax3, by3 - ay3, bz3 - az3) + 0.08;
+
+          this.scratchDummy.position.set(
+            (ax3 + bx3) * 0.5,
+            (ay3 + by3) * 0.5,
+            (az3 + bz3) * 0.5
+          );
+          this.scratchDummy.scale.set(1, 1, 1);
+          lookAtVec.set(bx3, by3, bz3);
+          this.scratchDummy.lookAt(lookAtVec);
+          this.scratchDummy.updateMatrix();
+          weaveGeos.push(
+            this.bakeStaticPart(
+              new THREE.BoxGeometry(0.065, 0.14, fullLen),
+              this.scratchDummy.matrix,
+              false
+            )
+          );
+        }
+      }
+    }
+
+    const mergedStakes = this.mergeBakedGeometries(stakeGeos);
+    if (mergedStakes) {
+      const m = new THREE.Mesh(mergedStakes, stakeMat);
+      m.castShadow = false;
+      m.receiveShadow = true;
+      this.dongarCatchBundsGroup.add(m);
+    }
+    const mergedWeave = this.mergeBakedGeometries(weaveGeos);
+    if (mergedWeave) {
+      const m = new THREE.Mesh(mergedWeave, weaveMat);
+      m.castShadow = false;
+      m.receiveShadow = true;
+      this.dongarCatchBundsGroup.add(m);
+    }
+
+    this.currentZone.root.add(this.dongarCatchBundsGroup);
+  }
+
+  private buildDongarRopePulley(): void {
+    this.dongarPulleyGroup = new THREE.Group();
+    this.dongarPulleyGroup.visible = false;
+
+    const timberMat = new THREE.MeshLambertMaterial({ color: 0x5c3a21 });
+    const ironMat = new THREE.MeshLambertMaterial({ color: 0x3b3835 });
+    const ropeMat = new THREE.MeshLambertMaterial({ color: 0x3a2c20 });
+    const crateWoodMat = new THREE.MeshLambertMaterial({ color: 0x7a512f });
+
+    const topPos = this.dongarData.pulleyPos;
+    const botPos = new THREE.Vector3(-4.0, 0, 11.4); // Clear line-of-sight landing just north of Field Crate
+
+    // 1. Upper Ridge Loading A-Frame Post (interactive 'rope_pulley')
+    const topGroup = new THREE.Group();
+    topGroup.position.copy(topPos);
+
+    const topTimberGeos: THREE.BufferGeometry[] = [];
+    for (const sx of [-0.42, 0.42]) {
+      this.scratchDummy.position.set(sx, 0.9, 0);
+      this.scratchDummy.rotation.set(0, 0, sx > 0 ? 0.12 : -0.12);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      topTimberGeos.push(
+        this.bakeStaticPart(new THREE.BoxGeometry(0.16, 3.0, 0.16), this.scratchDummy.matrix, false)
+      );
+    }
+    this.scratchDummy.position.set(0, 2.25, 0.12);
+    this.scratchDummy.rotation.set(0, 0, 0);
+    this.scratchDummy.updateMatrix();
+    topTimberGeos.push(
+      this.bakeStaticPart(new THREE.BoxGeometry(1.15, 0.18, 0.42), this.scratchDummy.matrix, false)
+    );
+    // Loading hopper shelf at waist height
+    this.scratchDummy.position.set(0, 0.95, 0.25);
+    this.scratchDummy.updateMatrix();
+    topTimberGeos.push(
+      this.bakeStaticPart(new THREE.BoxGeometry(1.05, 0.12, 0.65), this.scratchDummy.matrix, false)
+    );
+
+    const topTimberMesh = new THREE.Mesh(this.mergeBakedGeometries(topTimberGeos)!, timberMat);
+    topTimberMesh.castShadow = true;
+    topTimberMesh.receiveShadow = true;
+    topTimberMesh.userData.interactable = 'rope_pulley' satisfies InteractableType;
+    topGroup.add(topTimberMesh);
+
+    const topWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.08, 12), ironMat);
+    topWheel.rotation.z = Math.PI / 2;
+    topWheel.position.set(0, 2.32, 0.35);
+    topWheel.userData.interactable = 'rope_pulley' satisfies InteractableType;
+    topGroup.add(topWheel);
+
+    // Invisible forgiving interaction hitbox covering the upper loading post
+    const pulleyHit = new THREE.Mesh(
+      new THREE.BoxGeometry(1.4, 2.5, 1.2),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    pulleyHit.position.set(0, 1.25, 0.15);
+    pulleyHit.userData.interactable = 'rope_pulley' satisfies InteractableType;
+    topGroup.add(pulleyHit);
+
+    this.interactables.push(topTimberMesh, topWheel, pulleyHit);
+    this.circleColliders.push({ x: topPos.x, z: topPos.z, radius: 0.65 });
+    this.dongarPulleyGroup.add(topGroup);
+
+    // 2. Base Receiving Post beside the Field Crate
+    const botGeos: THREE.BufferGeometry[] = [];
+    for (const sx of [-0.38, 0.38]) {
+      this.scratchDummy.position.set(botPos.x + sx, 0.95, botPos.z);
+      this.scratchDummy.rotation.set(0, 0, sx > 0 ? 0.1 : -0.1);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      botGeos.push(
+        this.bakeStaticPart(new THREE.BoxGeometry(0.16, 2.7, 0.16), this.scratchDummy.matrix, false)
+      );
+    }
+    this.scratchDummy.position.set(botPos.x, 2.18, botPos.z);
+    this.scratchDummy.rotation.set(0, 0, 0);
+    this.scratchDummy.updateMatrix();
+    botGeos.push(
+      this.bakeStaticPart(new THREE.BoxGeometry(1.0, 0.16, 0.28), this.scratchDummy.matrix, false)
+    );
+    const botMesh = new THREE.Mesh(this.mergeBakedGeometries(botGeos)!, timberMat);
+    botMesh.castShadow = true;
+    botMesh.receiveShadow = true;
+    this.dongarPulleyGroup.add(botMesh);
+
+    const botWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12), ironMat);
+    botWheel.rotation.z = Math.PI / 2;
+    botWheel.position.set(botPos.x, 2.24, botPos.z - 0.18);
+    this.dongarPulleyGroup.add(botWheel);
+
+    const brassBell = new THREE.Mesh(
+      new THREE.ConeGeometry(0.11, 0.18, 8),
+      new THREE.MeshLambertMaterial({ color: 0xdca83b })
+    );
+    brassBell.position.set(botPos.x + 0.42, 2.02, botPos.z);
+    this.dongarPulleyGroup.add(brassBell);
+    this.circleColliders.push({ x: botPos.x, z: botPos.z, radius: 0.55 });
+
+    // 3. Taut Gravity Cable with subtle catenary sag
+    const cableStart = new THREE.Vector3(topPos.x, topPos.y + 2.32, topPos.z + 0.35);
+    const cableEnd = new THREE.Vector3(botPos.x, botPos.y + 2.24, botPos.z - 0.18);
+    const cableMid = cableStart.clone().lerp(cableEnd, 0.5);
+    cableMid.y -= 1.05;
+    this.pulleyCurve = new THREE.QuadraticBezierCurve3(cableStart, cableMid, cableEnd);
+
+    const cableMesh = new THREE.Mesh(new THREE.TubeGeometry(this.pulleyCurve, 28, 0.022, 5, false), ropeMat);
+    cableMesh.castShadow = false;
+    cableMesh.receiveShadow = false;
+    this.dongarPulleyGroup.add(cableMesh);
+
+    // 4. Animated Hanging Wooden Delivery Crate
+    this.pulleyCartGroup = new THREE.Group();
+    const hanger = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.06), ironMat);
+    hanger.position.y = -0.36;
+    this.pulleyCartGroup.add(hanger);
+
+    const cartBox = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.42, 0.62), crateWoodMat);
+    cartBox.position.y = -0.84;
+    cartBox.castShadow = true;
+    this.pulleyCartGroup.add(cartBox);
+
+    this.pulleyCartCashewGroup = new THREE.Group();
+    this.pulleyCartCashewGroup.position.y = -0.62;
+    const cGeo = new THREE.SphereGeometry(0.075, 5, 4);
+    const cGoldMat = new THREE.MeshLambertMaterial({ color: 0xe89b1e });
+    const cRedMat = new THREE.MeshLambertMaterial({ color: 0xc92a1d });
+    for (let i = 0; i < 9; i++) {
+      const nut = new THREE.Mesh(cGeo, i % 2 === 0 ? cGoldMat : cRedMat);
+      const ax = ((i % 3) - 1) * 0.18;
+      const az = (Math.floor(i / 3) - 1) * 0.15;
+      nut.position.set(ax, (i % 2) * 0.04, az);
+      nut.scale.set(1.2, 0.8, 1.0);
+      this.pulleyCartCashewGroup.add(nut);
+    }
+    this.pulleyCartCashewGroup.visible = false;
+    this.pulleyCartGroup.add(this.pulleyCartCashewGroup);
+
+    this.pulleyCurve.getPoint(0.02, this.pulleyCartGroup.position);
+    this.dongarPulleyGroup.add(this.pulleyCartGroup);
+
+    this.currentZone.root.add(this.dongarPulleyGroup);
   }
 
   private buildDongarTerrainAndValley(): void {
@@ -4963,6 +5777,90 @@ export class OrchardScene {
       this.seaTex.offset.y = Math.sin(t * 0.25) * 0.03;
     } else if (dt > 0) {
       this.updateSoaringBirds(this.currentZone, dt);
+    }
+
+    // Sync Sprint 2B Dongar Slope upgrades visibility & hanging pulley cart position
+    if (this.dongarCatchBundsGroup) {
+      const wantBunds = gameState.catch_bunds;
+      if (this.dongarCatchBundsGroup.visible !== wantBunds) {
+        this.dongarCatchBundsGroup.visible = wantBunds;
+        this.requestShadowUpdate();
+      }
+    }
+    if (this.dongarPulleyGroup) {
+      const wantPulley = gameState.rope_pulley;
+      if (this.dongarPulleyGroup.visible !== wantPulley) {
+        this.dongarPulleyGroup.visible = wantPulley;
+        this.requestShadowUpdate();
+      }
+      if (wantPulley && this.pulleyCurve && this.pulleyCartGroup) {
+        let curveT = 0.02;
+        if (gameState.pulleyState === 'zipping') {
+          curveT = THREE.MathUtils.lerp(0.02, 0.98, gameState.pulleyProgress);
+        } else if (gameState.pulleyState === 'returning') {
+          curveT = THREE.MathUtils.lerp(0.98, 0.02, gameState.pulleyProgress);
+        }
+        this.pulleyCurve.getPoint(curveT, this.pulleyPosScratch);
+        this.pulleyCartGroup.position.copy(this.pulleyPosScratch);
+        this.pulleyCartCashewGroup.visible = gameState.pulleyState === 'zipping';
+      }
+    }
+
+    // Sync Sprint 2C Morning Mandi Chalkboard, Niro Press, Drum Roaster, & Restored Mandi Cart
+    this.syncMandiChalkboard(gameState);
+
+    if (this.dongarNiroPressGroup) {
+      const wantNiro = gameState.hasNiroPress;
+      if (this.dongarNiroPressGroup.visible !== wantNiro) {
+        this.dongarNiroPressGroup.visible = wantNiro;
+        this.requestShadowUpdate();
+      }
+      if (wantNiro) {
+        const isPressing = gameState.niroActiveCount > 0 && !gameState.isNightfall;
+        if (isPressing && dt > 0) {
+          this.niroActiveAnimPhase += dt * 4.2;
+        }
+        this.niroScrewGroup.rotation.y = this.niroActiveAnimPhase;
+        this.niroScrewGroup.position.y =
+          isPressing ? 1.06 + Math.sin(this.niroActiveAnimPhase * 1.4) * 0.08 : 1.18;
+
+        const readyCashews = gameState.niroReadyCount;
+        this.niroTrayBottlesGroup.visible = readyCashews > 0;
+        if (readyCashews > 0) {
+          const shownBottles = Math.min(6, Math.max(1, Math.round(readyCashews / 5)));
+          for (let i = 0; i < this.niroTrayBottleMeshes.length; i++) {
+            this.niroTrayBottleMeshes[i].visible = i < shownBottles;
+          }
+        }
+      }
+    }
+
+    if (this.dongarRoasterGroup) {
+      const wantRoaster = gameState.hasDrumRoaster;
+      if (this.dongarRoasterGroup.visible !== wantRoaster) {
+        this.dongarRoasterGroup.visible = wantRoaster;
+        this.requestShadowUpdate();
+      }
+      if (wantRoaster) {
+        const isRoasting = gameState.roasterActiveCount > 0 && !gameState.isNightfall;
+        if (isRoasting && dt > 0) {
+          this.roasterActiveAnimPhase += dt * 3.1;
+        }
+        this.roasterDrumGroup.rotation.x = this.roasterActiveAnimPhase;
+        const targetEmissive = isRoasting ? 0.72 + Math.sin(t * 9.0) * 0.16 : 0;
+        if (Math.abs(this.roasterEmberMat.emissiveIntensity - targetEmissive) > 0.01) {
+          this.roasterEmberMat.emissiveIntensity = targetEmissive;
+        }
+        this.roasterTrayCashewsGroup.visible = gameState.roasterReadyCount > 0;
+      }
+    }
+
+    if (this.dongarMandiCartGroup) {
+      const wantCart = gameState.dongarCompleted;
+      if (this.dongarMandiCartGroup.visible !== wantCart) {
+        this.dongarMandiCartGroup.visible = wantCart;
+        this.requestShadowUpdate();
+      }
     }
 
     // Tree wobble animation

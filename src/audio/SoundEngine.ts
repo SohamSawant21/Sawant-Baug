@@ -718,4 +718,314 @@ export class SoundEngine {
       osc.stop(t + 0.26);
     });
   }
+
+  /** Soft dry-leaf rustle when nudging a leaf mound without sweeper */
+  public playLeafNudge(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const dur = 0.14;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const env = Math.sin((i / bufferSize) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env * 0.6;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1850, now);
+    filter.Q.setValueAtTime(2.0, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.out);
+    src.start(now);
+  }
+
+  /** Broad airy bamboo-broom whoosh + crackling leaf scatter */
+  public playLeafSweep(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const dur = 0.28;
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const p = i / bufferSize;
+      const env = Math.sin(p * Math.PI) * (0.65 + 0.35 * Math.sin(p * Math.PI * 6));
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1250, now);
+    filter.frequency.exponentialRampToValueAtTime(2700, now + 0.18);
+    filter.Q.setValueAtTime(1.4, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.out);
+    src.start(now);
+  }
+
+  /** Plump juicy Wild Kokum pluck + sweet chime */
+  public playKokumPluck(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const notes = [622.25, 830.61];
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.045;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * 0.92, t);
+      osc.frequency.exponentialRampToValueAtTime(freq, t + 0.05);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+
+      osc.connect(g);
+      g.connect(this.out);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  }
+
+  /** Wooden pulley wheel release + brisk downhill cable zip */
+  public playPulleyZip(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    // Wooden latch release click
+    const click = ctx.createOscillator();
+    click.type = 'triangle';
+    click.frequency.setValueAtTime(240, now);
+    click.frequency.exponentialRampToValueAtTime(95, now + 0.07);
+    const clickGain = ctx.createGain();
+    clickGain.gain.setValueAtTime(0.18, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    click.connect(clickGain);
+    clickGain.connect(this.out);
+    click.start(now);
+    click.stop(now + 0.09);
+
+    // Cable hum + wheel spin whir
+    const whir = ctx.createOscillator();
+    whir.type = 'sawtooth';
+    whir.frequency.setValueAtTime(340, now + 0.05);
+    whir.frequency.exponentialRampToValueAtTime(780, now + 0.42);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(950, now);
+    filter.Q.setValueAtTime(2.5, now);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now + 0.04);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+
+    whir.connect(filter);
+    filter.connect(g);
+    g.connect(this.out);
+    whir.start(now + 0.04);
+    whir.stop(now + 0.54);
+  }
+
+  /** Crisp Konkan courtyard brass arrival bell */
+  public playBrassBell(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const strikes = [0, 0.14];
+    strikes.forEach((delay, sIdx) => {
+      const t = now + delay;
+      const partials = [1180, 1775, 2840];
+      partials.forEach((freq, pIdx) => {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+
+        const g = ctx.createGain();
+        const amp = (sIdx === 0 ? 0.12 : 0.085) / (pIdx + 1);
+        g.gain.setValueAtTime(amp, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.48 - pIdx * 0.08);
+
+        osc.connect(g);
+        g.connect(this.out);
+        osc.start(t);
+        osc.stop(t + 0.5);
+      });
+    });
+  }
+
+  /** Wooden screw press creak + fresh cashew juice squeeze */
+  public playPressStart(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const creak = ctx.createOscillator();
+    creak.type = 'triangle';
+    creak.frequency.setValueAtTime(145, now);
+    creak.frequency.exponentialRampToValueAtTime(92, now + 0.24);
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.16, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    creak.connect(cg);
+    cg.connect(this.out);
+    creak.start(now);
+    creak.stop(now + 0.28);
+
+    // Subtle trickle drops
+    [0.14, 0.24, 0.35].forEach((offset, i) => {
+      const t = now + offset;
+      const drop = ctx.createOscillator();
+      drop.type = 'sine';
+      drop.frequency.setValueAtTime(760 + i * 110, t);
+      drop.frequency.exponentialRampToValueAtTime(1180 + i * 90, t + 0.055);
+      const dg = ctx.createGain();
+      dg.gain.setValueAtTime(0.075, t);
+      dg.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+      drop.connect(dg);
+      dg.connect(this.out);
+      drop.start(t);
+      drop.stop(t + 0.08);
+    });
+  }
+
+  /** Crisp glass bottle clink when collecting chilled Niro */
+  public playGlassClink(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    [0, 0.09].forEach((delay, idx) => {
+      const t = now + delay;
+      const freqs = idx === 0 ? [2280, 3420] : [2560, 3840];
+      freqs.forEach((freq, p) => {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.1 / (p + 1), t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(g);
+        g.connect(this.out);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+    });
+  }
+
+  /** Heavy cast-iron drum rumble + hearth ember crackle */
+  public playRoasterStart(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const clunk = ctx.createOscillator();
+    clunk.type = 'sawtooth';
+    clunk.frequency.setValueAtTime(110, now);
+    clunk.frequency.exponentialRampToValueAtTime(58, now + 0.22);
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(340, now);
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.18, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    clunk.connect(lpf);
+    lpf.connect(cg);
+    cg.connect(this.out);
+    clunk.start(now);
+    clunk.stop(now + 0.26);
+
+    // Hearth ember crackle burst
+    const dur = 0.32;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const pop = Math.random() < 0.04 ? 1.0 : 0.15;
+      data[i] = (Math.random() * 2 - 1) * pop * (1 - i / len);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bpf = ctx.createBiquadFilter();
+    bpf.type = 'bandpass';
+    bpf.frequency.setValueAtTime(2100, now);
+    bpf.Q.setValueAtTime(1.5, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.16, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(bpf);
+    bpf.connect(ng);
+    ng.connect(this.out);
+    noise.start(now + 0.05);
+  }
+
+  /** Warm celebratory chime when collecting Roasted Kaju */
+  public playRoastReadyCollect(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+      const t = now + idx * 0.055;
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.12, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+      osc.connect(g);
+      g.connect(this.out);
+      osc.start(t);
+      osc.stop(t + 0.32);
+    });
+  }
+
+  /** Warm celebratory Sawant Baug restored completion chord */
+  public playLevel2CompleteChord(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const chord = [261.63, 329.63, 392.0, 493.88, 587.33, 783.99];
+    chord.forEach((freq, idx) => {
+      const t = now + idx * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.13, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.15);
+      osc.connect(g);
+      g.connect(this.out);
+      osc.start(t);
+      osc.stop(t + 1.2);
+    });
+  }
 }

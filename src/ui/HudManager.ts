@@ -1,16 +1,21 @@
 import * as THREE from 'three';
 import {
   CASHEWS_PER_KG,
+  CASHEWS_PER_NIRO_BOTTLE,
   DaySaleSummary,
   DEMO_GOAL_RUPEES,
   DONGAR_GOAL_RUPEES,
   DRIED_PRICE_PER_KG,
   GameState,
   GraphicsQuality,
+  MANDI_BONUSES,
+  NIRO_VALUE_MULTIPLIER,
+  ROASTED_PRICE_PER_KG,
   UPGRADES,
   UpgradeDef,
   WET_PRICE_PER_KG,
   WILD_DRIED_PRICE_PER_KG,
+  WILD_ROASTED_PRICE_PER_KG,
   WILD_WET_PRICE_PER_KG,
   ZoneId
 } from '../game/GameState';
@@ -41,6 +46,7 @@ export interface HudActions {
   onStartNextMorning: () => void;
   onTravelToDongar: () => void;
   onStayInCourtyard: () => void;
+  onContinueEndlessDongar?: () => void;
   onStartFreshRun: () => void;
   onToggleMute: () => void;
   onCycleQuality: () => GraphicsQuality;
@@ -76,6 +82,7 @@ export class HudManager {
   private goalValEl!: HTMLElement;
   private goalFillEl!: HTMLElement;
   private verandahSummaryEl!: HTMLElement;
+  private mandiHudHintEl!: HTMLElement;
 
   private tutorialPanelEl!: HTMLElement;
   private tutorialListEl!: HTMLElement;
@@ -121,11 +128,16 @@ export class HudManager {
   private scaleModalEl!: HTMLElement;
   private scaleTitleEl!: HTMLElement;
   private scaleDaySubtitleEl!: HTMLElement;
+  private scaleMandiRibbonEl!: HTMLElement;
   private scaleTallyGridEl!: HTMLElement;
   private scaleReminderEl!: HTMLElement;
   private scaleConfirmBtnEl!: HTMLButtonElement;
   private completeModalEl!: HTMLElement;
+  private completeTitleEl!: HTMLElement;
+  private completeSubtitleEl!: HTMLElement;
   private completeStatsGridEl!: HTMLElement;
+  private completeActionsL1El!: HTMLElement;
+  private completeActionsL2El!: HTMLElement;
 
   private toastTimer = 0;
   private hitFlashTimer = 0;
@@ -153,6 +165,7 @@ export class HudManager {
   private lastGoalVal = '';
   private lastGoalClass = '';
   private lastVerandahText = '';
+  private lastMandiHintText = '';
   private lastSunsetVisible: boolean | null = null;
   private lastCrouchActive: boolean | null = null;
   private lastCrosshairDotClass = '';
@@ -248,6 +261,7 @@ export class HudManager {
           </div>
         </div>
         <div class="verandah-summary" id="hud-verandah-summary">Crate: 0 wet</div>
+        <div class="mandi-hud-hint" id="hud-mandi-hint" style="display:none"></div>
       </div>
 
       <div class="hud-top-right gameplay-hud">
@@ -309,7 +323,7 @@ export class HudManager {
 
       <div class="debug-panel" id="hud-debug-panel">
         <div class="debug-title">Playtest Tools (Shift+P)</div>
-        <button class="debug-btn" id="dbg-add-money">+ ₹500 Grant</button>
+        <button class="debug-btn" id="dbg-add-money">+ ₹1,500 Grant</button>
         <button class="debug-btn" id="dbg-sunset">Skip to Sunset</button>
         <button class="debug-btn" id="dbg-respawn">Respawn Orchard</button>
         <button class="debug-btn" id="dbg-travel-zone">Travel: Courtyard / Dongar</button>
@@ -390,13 +404,14 @@ export class HudManager {
 
       <!-- Evening Weighing Scale (Kanta) Modal -->
       <div class="modal-backdrop" id="modal-scale">
-        <div class="modal-card" style="max-width:460px">
+        <div class="modal-card" style="max-width:480px">
           <div class="modal-header">
             <div>
               <h2 class="modal-title" id="scale-title">Evening Weighing · Day 1</h2>
               <p class="modal-subtitle" id="scale-day-subtitle">10 cashews = 1 kg · Village Kanta Ledger</p>
             </div>
           </div>
+          <div class="mandi-rate-ribbon" id="scale-mandi-ribbon" style="display:none"></div>
           <div class="tally-grid" id="scale-tally-grid"></div>
           <div class="scale-reminder" id="scale-reminder" style="display:none"></div>
           <div class="modal-footer">
@@ -406,24 +421,28 @@ export class HudManager {
         </div>
       </div>
 
-      <!-- Milestone / Level 2 Unlock Modal -->
+      <!-- Milestone / Level Complete Modal -->
       <div class="modal-backdrop" id="modal-complete">
         <div class="modal-card" style="max-width:500px">
           <div class="modal-header">
             <div>
-              <h2 class="modal-title">Dongar Slope Unlocked · Level 2</h2>
-              <p class="modal-subtitle">
+              <h2 class="modal-title" id="complete-title">Dongar Slope Unlocked · Level 2</h2>
+              <p class="modal-subtitle" id="complete-subtitle">
                 The village trail is now open to the family's wild hillside cashew slope — home to <strong>2× value Wild <em>Dongar Kaju</em></strong> (₹160/kg wet · ₹360/kg dried).
               </p>
             </div>
           </div>
           <div class="tally-grid" id="complete-stats-grid"></div>
-          <div class="modal-footer" style="justify-content:space-between">
+          <div class="modal-footer" id="complete-actions-l1" style="justify-content:space-between">
             <button class="secondary-btn" id="btn-fresh-run">Start Fresh Run</button>
             <div style="display:flex;gap:10px">
               <button class="secondary-btn" id="btn-stay-courtyard">Stay in Courtyard</button>
               <button class="primary-btn" id="btn-travel-dongar">Travel to Dongar Slope</button>
             </div>
+          </div>
+          <div class="modal-footer" id="complete-actions-l2" style="display:none;justify-content:space-between">
+            <button class="secondary-btn" id="btn-fresh-run-l2">Start Fresh Run</button>
+            <button class="primary-btn" id="btn-continue-endless">Continue Endless Orchard</button>
           </div>
         </div>
       </div>
@@ -447,6 +466,7 @@ export class HudManager {
     this.goalValEl = document.getElementById('hud-goal-val')!;
     this.goalFillEl = document.getElementById('hud-goal-fill')!;
     this.verandahSummaryEl = document.getElementById('hud-verandah-summary')!;
+    this.mandiHudHintEl = document.getElementById('hud-mandi-hint')!;
 
     this.tutorialPanelEl = document.getElementById('hud-tutorial-panel')!;
     this.tutorialListEl = document.getElementById('hud-tutorial-list')!;
@@ -488,11 +508,16 @@ export class HudManager {
     this.scaleModalEl = document.getElementById('modal-scale')!;
     this.scaleTitleEl = document.getElementById('scale-title')!;
     this.scaleDaySubtitleEl = document.getElementById('scale-day-subtitle')!;
+    this.scaleMandiRibbonEl = document.getElementById('scale-mandi-ribbon')!;
     this.scaleTallyGridEl = document.getElementById('scale-tally-grid')!;
     this.scaleReminderEl = document.getElementById('scale-reminder')!;
     this.scaleConfirmBtnEl = document.getElementById('btn-next-morning') as HTMLButtonElement;
     this.completeModalEl = document.getElementById('modal-complete')!;
+    this.completeTitleEl = document.getElementById('complete-title')!;
+    this.completeSubtitleEl = document.getElementById('complete-subtitle')!;
     this.completeStatsGridEl = document.getElementById('complete-stats-grid')!;
+    this.completeActionsL1El = document.getElementById('complete-actions-l1')!;
+    this.completeActionsL2El = document.getElementById('complete-actions-l2')!;
 
     // Title Screen Buttons
     this.titlePrimaryBtnEl.addEventListener('click', () => {
@@ -563,10 +588,10 @@ export class HudManager {
     });
 
     document.getElementById('btn-next-morning')!.addEventListener('click', () => {
-      void this.startOrResumeFromModal(
-        () => this.actions.onResumeGame(),
-        () => this.actions.onStartNextMorning()
-      );
+      if (this.isResumingLock) return;
+      this.actions.onStartNextMorning();
+      if (this.activeModal === 'complete') return;
+      void this.startOrResumeFromModal(() => this.actions.onResumeGame());
     });
 
     document.getElementById('btn-travel-dongar')!.addEventListener('click', () => {
@@ -587,6 +612,20 @@ export class HudManager {
       void this.startOrResumeFromModal(
         () => this.actions.onResumeGame(),
         () => this.actions.onStartFreshRun()
+      );
+    });
+
+    document.getElementById('btn-fresh-run-l2')!.addEventListener('click', () => {
+      void this.startOrResumeFromModal(
+        () => this.actions.onResumeGame(),
+        () => this.actions.onStartFreshRun()
+      );
+    });
+
+    document.getElementById('btn-continue-endless')!.addEventListener('click', () => {
+      void this.startOrResumeFromModal(
+        () => this.actions.onResumeGame(),
+        () => this.actions.onContinueEndlessDongar?.()
       );
     });
 
@@ -792,56 +831,77 @@ export class HudManager {
     this.shopBalanceEl.textContent = `₹${gameState.balance.toLocaleString()}`;
     this.shopListEl.innerHTML = '';
 
-    for (const def of UPGRADES) {
-      const owned = gameState.hasUpgrade(def.id);
-      const reqDef = def.requires ? UPGRADES.find((u) => u.id === def.requires) : undefined;
-      const reqMissing = Boolean(reqDef && !gameState.hasUpgrade(reqDef.id));
-      const canBuy = gameState.canBuyUpgrade(def);
+    const showDongarGear = gameState.upperTerraceUnlocked || gameState.activeZone === 'dongar';
+    const courtyardDefs = UPGRADES.filter((u) => u.section !== 'dongar');
+    const dongarDefs = showDongarGear ? UPGRADES.filter((u) => u.section === 'dongar') : [];
 
-      const item = document.createElement('div');
-      item.className = `shop-item ${owned ? 'owned' : reqMissing ? 'locked' : ''}`;
+    const appendSectionGrid = (defs: UpgradeDef[]) => {
+      const grid = document.createElement('div');
+      grid.className = 'shop-grid-section';
 
-      const info = document.createElement('div');
-      info.className = 'shop-item-info';
+      for (const def of defs) {
+        const owned = gameState.hasUpgrade(def.id);
+        const reqDef = def.requires ? UPGRADES.find((u) => u.id === def.requires) : undefined;
+        const reqMissing = Boolean(reqDef && !gameState.hasUpgrade(reqDef.id));
+        const canBuy = gameState.canBuyUpgrade(def);
 
-      const title = document.createElement('div');
-      title.className = 'shop-item-title';
-      title.textContent = def.name;
-      info.appendChild(title);
+        const item = document.createElement('div');
+        item.className = `shop-item ${owned ? 'owned' : reqMissing ? 'locked' : ''}`;
 
-      const desc = document.createElement('div');
-      desc.className = 'shop-item-desc';
-      desc.textContent = def.description;
-      info.appendChild(desc);
+        const info = document.createElement('div');
+        info.className = 'shop-item-info';
 
-      if (reqMissing && reqDef) {
-        const reqNote = document.createElement('div');
-        reqNote.className = 'shop-req-note';
-        reqNote.textContent = `Requires ${reqDef.name}`;
-        info.appendChild(reqNote);
+        const title = document.createElement('div');
+        title.className = 'shop-item-title';
+        title.textContent = def.name;
+        info.appendChild(title);
+
+        const desc = document.createElement('div');
+        desc.className = 'shop-item-desc';
+        desc.textContent = def.description;
+        info.appendChild(desc);
+
+        if (reqMissing && reqDef) {
+          const reqNote = document.createElement('div');
+          reqNote.className = 'shop-req-note';
+          reqNote.textContent = `Requires ${reqDef.name}`;
+          info.appendChild(reqNote);
+        }
+
+        item.appendChild(info);
+
+        if (owned) {
+          const tag = document.createElement('span');
+          tag.className = 'owned-tag';
+          tag.innerHTML = `${CHECK_ICON_SVG} Owned`;
+          item.appendChild(tag);
+        } else {
+          const btn = document.createElement('button');
+          btn.className = 'buy-btn';
+          btn.textContent = `₹${def.cost}`;
+          btn.disabled = !canBuy;
+          btn.addEventListener('click', () => {
+            if (this.actions.onBuyUpgrade(def)) {
+              this.renderShop(gameState);
+            }
+          });
+          item.appendChild(btn);
+        }
+
+        grid.appendChild(item);
       }
 
-      item.appendChild(info);
+      this.shopListEl.appendChild(grid);
+    };
 
-      if (owned) {
-        const tag = document.createElement('span');
-        tag.className = 'owned-tag';
-        tag.innerHTML = `${CHECK_ICON_SVG} Owned`;
-        item.appendChild(tag);
-      } else {
-        const btn = document.createElement('button');
-        btn.className = 'buy-btn';
-        btn.textContent = `₹${def.cost}`;
-        btn.disabled = !canBuy;
-        btn.addEventListener('click', () => {
-          if (this.actions.onBuyUpgrade(def)) {
-            this.renderShop(gameState);
-          }
-        });
-        item.appendChild(btn);
-      }
+    appendSectionGrid(courtyardDefs);
 
-      this.shopListEl.appendChild(item);
+    if (dongarDefs.length > 0) {
+      const header = document.createElement('div');
+      header.className = 'shop-section-header';
+      header.innerHTML = '<span>Dongar Slope Gear</span><span>Hillside Specialist Tools</span>';
+      this.shopListEl.appendChild(header);
+      appendSectionGrid(dongarDefs);
     }
   }
 
@@ -855,14 +915,32 @@ export class HudManager {
     this.scaleTitleEl.textContent = `Evening Weighing · Day ${summary.day}`;
     this.scaleDaySubtitleEl.textContent = `${CASHEWS_PER_KG} cashews = 1 kg · Village Kanta Ledger`;
 
+    if (summary.mandiBonusId) {
+      const def = MANDI_BONUSES[summary.mandiBonusId];
+      this.scaleMandiRibbonEl.style.display = 'flex';
+      this.scaleMandiRibbonEl.innerHTML = `<span>Today's Mandi Rate</span><span>${def.shortTitle}</span>`;
+    } else {
+      this.scaleMandiRibbonEl.style.display = 'none';
+    }
+
     const hasWildWet = summary.wildWetCount > 0;
     const hasWildDried = summary.wildDriedCount > 0;
+    const hasNiroStd = summary.niroStdCount > 0;
+    const hasNiroWild = summary.niroWildCount > 0;
+    const hasRoastedStd = summary.roastedStdCount > 0;
+    const hasRoastedWild = summary.roastedWildCount > 0;
+
+    const driedRateNote = summary.mandiBonusId === 'dried_export' ? ' (+25%)' : '';
+    const niroRateNote = summary.mandiBonusId === 'niro_demand' ? ' (+30%)' : '';
+    const roastRateNote = summary.mandiBonusId === 'roasted_festival' ? ' (+25%)' : '';
+    const niroStdRateKg = Math.round(WET_PRICE_PER_KG * NIRO_VALUE_MULTIPLIER);
+    const niroWildRateKg = Math.round(WILD_WET_PRICE_PER_KG * NIRO_VALUE_MULTIPLIER);
 
     let rowsHtml = `
       <span class="tally-label">Wet Cashews (₹${WET_PRICE_PER_KG}/kg)</span>
       <span class="tally-val" id="tally-wet">0 nuts (0.0 kg) · ₹0</span>
 
-      <span class="tally-label">Sun-Dried Cashews (₹${DRIED_PRICE_PER_KG}/kg)</span>
+      <span class="tally-label">Sun-Dried Cashews (₹${DRIED_PRICE_PER_KG}/kg${driedRateNote})</span>
       <span class="tally-val" id="tally-dried">0 nuts (0.0 kg) · ₹0</span>
     `;
     if (hasWildWet) {
@@ -873,8 +951,32 @@ export class HudManager {
     }
     if (hasWildDried) {
       rowsHtml += `
-        <span class="tally-label">Wild <em>Dongar</em> Dried (₹${WILD_DRIED_PRICE_PER_KG}/kg)</span>
+        <span class="tally-label">Wild <em>Dongar</em> Dried (₹${WILD_DRIED_PRICE_PER_KG}/kg${driedRateNote})</span>
         <span class="tally-val" id="tally-wild-dried">0 nuts (0.0 kg) · ₹0</span>
+      `;
+    }
+    if (hasNiroStd) {
+      rowsHtml += `
+        <span class="tally-label">Chilled <em>Niro</em> Bottles (₹${niroStdRateKg}/kg${niroRateNote})</span>
+        <span class="tally-val" id="tally-niro-std">0 btls (0.0 kg) · ₹0</span>
+      `;
+    }
+    if (hasNiroWild) {
+      rowsHtml += `
+        <span class="tally-label">Wild <em>Niro</em> Bottles (₹${niroWildRateKg}/kg${niroRateNote})</span>
+        <span class="tally-val" id="tally-niro-wild">0 btls (0.0 kg) · ₹0</span>
+      `;
+    }
+    if (hasRoastedStd) {
+      rowsHtml += `
+        <span class="tally-label">Roasted <em>Kaju</em> (₹${ROASTED_PRICE_PER_KG}/kg${roastRateNote})</span>
+        <span class="tally-val" id="tally-roast-std">0 nuts (0.0 kg) · ₹0</span>
+      `;
+    }
+    if (hasRoastedWild) {
+      rowsHtml += `
+        <span class="tally-label">Wild Roasted <em>Kaju</em> (₹${WILD_ROASTED_PRICE_PER_KG}/kg${roastRateNote})</span>
+        <span class="tally-val" id="tally-roast-wild">0 nuts (0.0 kg) · ₹0</span>
       `;
     }
     rowsHtml += `
@@ -892,10 +994,22 @@ export class HudManager {
         `Note: You still have ${summary.unStoredCount} cashew${summary.unStoredCount === 1 ? '' : 's'} in your bucket/nail — go back and dump them at the Crate to include them today.`
       );
     }
-    const totalUnfinished = summary.unfinishedMatCount + summary.wildUnfinishedMatCount;
-    if (totalUnfinished > 0) {
+    const totalUnfinishedMat = summary.unfinishedMatCount + summary.wildUnfinishedMatCount;
+    if (totalUnfinishedMat > 0) {
       notes.push(
-        `Includes ${totalUnfinished} unfinished cashew${totalUnfinished === 1 ? '' : 's'} from the drying mat settled at wet rate.`
+        `Includes ${totalUnfinishedMat} unfinished cashew${totalUnfinishedMat === 1 ? '' : 's'} from the drying mat settled at wet rate.`
+      );
+    }
+    const totalUnfinishedNiro = summary.unfinishedNiroCount + summary.wildUnfinishedNiroCount;
+    if (totalUnfinishedNiro > 0) {
+      notes.push(
+        `Includes ${totalUnfinishedNiro} unfinished cashew${totalUnfinishedNiro === 1 ? '' : 's'} from the Niro press settled at wet rate.`
+      );
+    }
+    const totalUnfinishedRoast = summary.unfinishedRoasterCount + summary.wildUnfinishedRoasterCount;
+    if (totalUnfinishedRoast > 0) {
+      notes.push(
+        `Includes ${totalUnfinishedRoast} unfinished cashew${totalUnfinishedRoast === 1 ? '' : 's'} from the Drum Roaster settled at sun-dried rate.`
       );
     }
 
@@ -917,7 +1031,11 @@ export class HudManager {
       summary.wetCount === 0 &&
       summary.driedCount === 0 &&
       summary.wildWetCount === 0 &&
-      summary.wildDriedCount === 0;
+      summary.wildDriedCount === 0 &&
+      summary.niroStdCount === 0 &&
+      summary.niroWildCount === 0 &&
+      summary.roastedStdCount === 0 &&
+      summary.roastedWildCount === 0;
     this.scaleConfirmBtnEl.textContent = isNightEmpty
       ? 'Rest Until Morning'
       : 'Weigh & Start Next Morning';
@@ -934,23 +1052,42 @@ export class HudManager {
       const driedN = Math.round(summary.driedCount * ease);
       const wildWetN = Math.round(summary.wildWetCount * ease);
       const wildDriedN = Math.round(summary.wildDriedCount * ease);
+      const niroStdB = Math.max(1, Math.round((summary.niroStdCount / CASHEWS_PER_NIRO_BOTTLE) * ease));
+      const niroWildB = Math.max(1, Math.round((summary.niroWildCount / CASHEWS_PER_NIRO_BOTTLE) * ease));
+      const roastStdN = Math.round(summary.roastedStdCount * ease);
+      const roastWildN = Math.round(summary.roastedWildCount * ease);
+
       const wetKg = (summary.wetKg * ease).toFixed(1);
       const driedKg = (summary.driedKg * ease).toFixed(1);
       const wildWetKg = (summary.wildWetKg * ease).toFixed(1);
       const wildDriedKg = (summary.wildDriedKg * ease).toFixed(1);
+      const niroStdKg = (summary.niroStdKg * ease).toFixed(1);
+      const niroWildKg = (summary.niroWildKg * ease).toFixed(1);
+      const roastStdKg = (summary.roastedStdKg * ease).toFixed(1);
+      const roastWildKg = (summary.roastedWildKg * ease).toFixed(1);
       const totalKg = (summary.totalKg * ease).toFixed(1);
+
       const wetR = Math.round(summary.wetEarnings * ease);
       const driedR = Math.round(summary.driedEarnings * ease);
       const wildWetR = Math.round(summary.wildWetEarnings * ease);
       const wildDriedR = Math.round(summary.wildDriedEarnings * ease);
+      const niroStdR = Math.round(summary.niroStdEarnings * ease);
+      const niroWildR = Math.round(summary.niroWildEarnings * ease);
+      const roastStdR = Math.round(summary.roastedStdEarnings * ease);
+      const roastWildR = Math.round(summary.roastedWildEarnings * ease);
       const totalR = Math.round(summary.totalEarnings * ease);
 
       const wetEl = document.getElementById('tally-wet');
       const driedEl = document.getElementById('tally-dried');
       const wildWetEl = document.getElementById('tally-wild-wet');
       const wildDriedEl = document.getElementById('tally-wild-dried');
+      const niroStdEl = document.getElementById('tally-niro-std');
+      const niroWildEl = document.getElementById('tally-niro-wild');
+      const roastStdEl = document.getElementById('tally-roast-std');
+      const roastWildEl = document.getElementById('tally-roast-wild');
       const kgEl = document.getElementById('tally-kg');
       const totalEl = document.getElementById('tally-total');
+
       if (wetEl) wetEl.textContent = `${wetN} nuts (${wetKg} kg) · ₹${wetR.toLocaleString()}`;
       if (driedEl) driedEl.textContent = `${driedN} nuts (${driedKg} kg) · ₹${driedR.toLocaleString()}`;
       if (wildWetEl) {
@@ -958,6 +1095,18 @@ export class HudManager {
       }
       if (wildDriedEl) {
         wildDriedEl.textContent = `${wildDriedN} nuts (${wildDriedKg} kg) · ₹${wildDriedR.toLocaleString()}`;
+      }
+      if (niroStdEl) {
+        niroStdEl.textContent = `${niroStdB} btls (${niroStdKg} kg) · ₹${niroStdR.toLocaleString()}`;
+      }
+      if (niroWildEl) {
+        niroWildEl.textContent = `${niroWildB} btls (${niroWildKg} kg) · ₹${niroWildR.toLocaleString()}`;
+      }
+      if (roastStdEl) {
+        roastStdEl.textContent = `${roastStdN} nuts (${roastStdKg} kg) · ₹${roastStdR.toLocaleString()}`;
+      }
+      if (roastWildEl) {
+        roastWildEl.textContent = `${roastWildN} nuts (${roastWildKg} kg) · ₹${roastWildR.toLocaleString()}`;
       }
       if (kgEl) kgEl.textContent = `${totalKg} kg`;
       if (totalEl) totalEl.textContent = `₹${totalR.toLocaleString()}`;
@@ -977,6 +1126,12 @@ export class HudManager {
     this.shopModalEl.classList.remove('visible');
     this.scaleModalEl.classList.remove('visible');
 
+    this.completeTitleEl.textContent = 'Dongar Slope Unlocked · Level 2';
+    this.completeSubtitleEl.innerHTML =
+      'The village trail is now open to the family\'s wild hillside cashew slope — home to <strong>2× value Wild <em>Dongar Kaju</em></strong> (₹160/kg wet · ₹360/kg dried).';
+    this.completeActionsL1El.style.display = 'flex';
+    this.completeActionsL2El.style.display = 'none';
+
     this.completeStatsGridEl.innerHTML = `
       <span class="tally-label">Days Taken</span>
       <span class="tally-val">${gameState.day}</span>
@@ -989,6 +1144,37 @@ export class HudManager {
 
       <span class="tally-label tally-total">Total ₹ Earned</span>
       <span class="tally-val tally-total">₹${gameState.totalRupeesEarned.toLocaleString()}</span>
+    `;
+
+    this.completeModalEl.classList.add('visible');
+  }
+
+  public openLevel2Complete(gameState: GameState): void {
+    this.activeModal = 'complete';
+    this.debugVisible = false;
+    this.debugPanelEl.classList.remove('visible');
+    this.pauseModalEl.classList.remove('visible');
+    this.shopModalEl.classList.remove('visible');
+    this.scaleModalEl.classList.remove('visible');
+
+    this.completeTitleEl.textContent = 'Sawant Baug Restored · Level 2 Complete';
+    this.completeSubtitleEl.textContent =
+      'The family orchard is thriving again, and the village mandi cart now stands ready at the Dongar trailhead to carry Sawant Baug harvests to market.';
+    this.completeActionsL1El.style.display = 'none';
+    this.completeActionsL2El.style.display = 'flex';
+
+    this.completeStatsGridEl.innerHTML = `
+      <span class="tally-label">Days Harvested</span>
+      <span class="tally-val">${gameState.day}</span>
+
+      <span class="tally-label">Upgrades Unlocked</span>
+      <span class="tally-val">${gameState.unlocked.size} / ${UPGRADES.length}</span>
+
+      <span class="tally-label">Best Skewer Streak</span>
+      <span class="tally-val">${gameState.bestSkewerStreak}×</span>
+
+      <span class="tally-label tally-total">Final Balance</span>
+      <span class="tally-val tally-total">₹${gameState.balance.toLocaleString()}</span>
     `;
 
     this.completeModalEl.classList.add('visible');
@@ -1092,7 +1278,12 @@ export class HudManager {
     let goalLabel: string;
     let goalVal: string;
     let goalClass: string;
-    if (gameState.upperTerraceUnlocked) {
+    if (gameState.dongarCompleted) {
+      goalLabel = 'Sawant Baug';
+      goalVal = 'Restored ✓';
+      goalClass = 'goal-row ready';
+      goalPct = '100%';
+    } else if (gameState.upperTerraceUnlocked) {
       goalLabel = 'Dongar Baug Goal';
       if (gameState.balance >= DONGAR_GOAL_RUPEES) {
         goalVal = `₹${DONGAR_GOAL_RUPEES.toLocaleString()} Reached ✓`;
@@ -1144,9 +1335,47 @@ export class HudManager {
         verandahText += ` · Mat: ${gameState.matDriedCount} dried`;
       }
     }
+    if (gameState.hasNiroPress) {
+      if (gameState.niroReadyCount > 0) {
+        const readyBtls = Math.max(1, Math.round(gameState.niroReadyCount / CASHEWS_PER_NIRO_BOTTLE));
+        verandahText += ` · Press: ${readyBtls} btls ready`;
+      } else if (gameState.niroActiveCount > 0) {
+        verandahText += gameState.isNightfall
+          ? ` · Press: ${gameState.niroActiveCount} unfinished`
+          : ` · Press: ${gameState.niroPressRemainingSeconds}s`;
+      } else if (gameState.niroStoredCount > 0) {
+        const storedBtls = Math.max(1, Math.round(gameState.niroStoredCount / CASHEWS_PER_NIRO_BOTTLE));
+        verandahText += ` · Niro: ${storedBtls} btls`;
+      }
+    }
+    if (gameState.hasDrumRoaster) {
+      if (gameState.roasterReadyCount > 0) {
+        verandahText += ` · Roaster: ${gameState.roasterReadyCount} ready`;
+      } else if (gameState.roasterActiveCount > 0) {
+        verandahText += gameState.isNightfall
+          ? ` · Roaster: ${gameState.roasterActiveCount} unfinished`
+          : ` · Roaster: ${gameState.roasterRemainingSeconds}s`;
+      } else if (gameState.roastedStoredCount > 0) {
+        verandahText += ` · Roasted: ${gameState.roastedStoredCount}`;
+      }
+    }
     if (verandahText !== this.lastVerandahText) {
       this.lastVerandahText = verandahText;
       this.verandahSummaryEl.textContent = verandahText;
+    }
+
+    const mandiHint =
+      gameState.activeZone === 'dongar' && gameState.dailyMandiBonus
+        ? MANDI_BONUSES[gameState.dailyMandiBonus].hudHint
+        : '';
+    if (mandiHint !== this.lastMandiHintText) {
+      this.lastMandiHintText = mandiHint;
+      if (mandiHint) {
+        this.mandiHudHintEl.textContent = mandiHint;
+        this.mandiHudHintEl.style.display = 'block';
+      } else {
+        this.mandiHudHintEl.style.display = 'none';
+      }
     }
 
     this.renderTutorial(gameState);

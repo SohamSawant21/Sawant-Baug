@@ -3,7 +3,15 @@ import * as THREE from 'three';
 import { SoundEngine } from './audio/SoundEngine';
 import { BucketManager } from './entities/BucketManager';
 import { CashewManager } from './entities/CashewManager';
-import { DAY_DURATION_SECONDS, DEMO_GOAL_RUPEES, GameState, UpgradeDef, ZoneId } from './game/GameState';
+import {
+  CASHEWS_PER_NIRO_BOTTLE,
+  DAY_DURATION_SECONDS,
+  DEMO_GOAL_RUPEES,
+  GameState,
+  MANDI_BONUSES,
+  UpgradeDef,
+  ZoneId
+} from './game/GameState';
 import { FirstPersonController } from './player/FirstPersonController';
 import { ToolViewModel } from './player/ToolViewModel';
 import { HudManager, ActiveModalType } from './ui/HudManager';
@@ -57,12 +65,14 @@ const canDumpAtStation = (stationPos: THREE.Vector3): boolean => {
 
 const applyZoneImmediately = (zone: ZoneId, resetRuntime = true) => {
   cashews.flushPendingToBucket();
+  gameState.flushPulleyCargoToCrate();
   if (gameState.hasBucket && gameState.bucketState === 'placed') {
     buckets.pickupBucket(gameState);
   }
   gameState.activeZone = zone;
   orchard.setActiveZone(zone);
-  cashews.setActiveZone(zone);
+  orchard.syncMandiChalkboard(gameState);
+  cashews.setActiveZone(zone, gameState);
   const pose = orchard.getSpawnPose(zone);
   if (resetRuntime) {
     controller.resetRuntimeState();
@@ -226,6 +236,7 @@ const handleInteract = (type: InteractableType) => {
     }
     case 'scale': {
       cashews.flushPendingToBucket();
+      gameState.flushPulleyCargoToCrate();
       if (!gameState.isNightfall && gameState.sellableCashewsCount === 0) {
         if (gameState.unStoredCashewsCount > 0) {
           hud.showToast('Dump your cashews at the Verandah Crate first [E]', 'warn');
@@ -256,6 +267,7 @@ const handleInteract = (type: InteractableType) => {
       }
       controller.releaseLock();
       gameState.unlockUpperTerrace();
+      orchard.syncMandiChalkboard(gameState);
       sound.playCashRegister();
       hud.openDemoComplete(gameState);
       break;
@@ -272,7 +284,179 @@ const handleInteract = (type: InteractableType) => {
       travelToZone('courtyard');
       break;
     }
+    case 'rope_pulley': {
+      if (!gameState.hasRopePulley) {
+        hud.showToast('Unlock Hillside Rope-Pulley Chute in Workbench Shop', 'warn');
+        return;
+      }
+      cashews.flushPendingToBucket();
+      if (gameState.pulleyState !== 'idle') {
+        hud.showToast('Pulley chute in transit — wait for basket to return', 'warn');
+        return;
+      }
+      const hasAny = gameState.bucketCount + gameState.skewered.length > 0;
+      if (hasAny && !canDumpAtStation(orchard.pulleyPos)) {
+        buckets.triggerRingPulse();
+        hud.pulseBucketMarker();
+        hud.showToast('Bring your bucket within 3.5m of the Pulley Chute [E]/[G]', 'warn');
+        return;
+      }
+
+      const pourItems = [
+        ...gameState.bucketCashews,
+        ...gameState.skewered.map((s) => ({ colorType: s.colorType, isHeirloom: s.isHeirloom }))
+      ];
+      const loaded = gameState.startPulleyZip();
+      if (loaded.totalCount > 0) {
+        sound.playPulleyZip();
+        const pulleyRim = orchard.pulleyPos.clone().add(new THREE.Vector3(0, 1.05, 0.3));
+        if (!gameState.hasBucket) {
+          viewModel.triggerLeftHandDump();
+          cashews.spawnPourParticles(
+            viewModel.getLeftHandWorldPosition(controller.camera),
+            pulleyRim,
+            pourItems
+          );
+        } else if (gameState.bucketState === 'carried') {
+          viewModel.triggerBucketPour();
+          cashews.spawnPourParticles(
+            viewModel.getBasketWorldPosition(controller.camera),
+            pulleyRim,
+            pourItems
+          );
+        } else {
+          buckets.triggerPourToward(orchard.pulleyPos, gameState.placedBucketPos);
+          cashews.spawnPourParticles(
+            buckets.getRimWorldPosition(gameState),
+            pulleyRim,
+            pourItems
+          );
+        }
+        hud.spawnFloatingPopup(`Zipping ${loaded.totalCount}!`, 'gold');
+        hud.showToast(`Loaded ${loaded.totalCount} cashews — zipping downhill to Base Crate!`, 'good');
+      } else {
+        hud.showToast('Gather cashews first, then load the Pulley Chute [E]');
+      }
+      break;
+    }
+    case 'niro_press': {
+      if (!gameState.hasNiroPress) return;
+      if (gameState.niroReadyCount > 0) {
+        const res = gameState.collectNiroReady();
+        sound.playGlassClink();
+        hud.spawnFloatingPopup(`+${res.bottleCount} Niro`, 'gold');
+        hud.showToast(
+          `Collected ${res.bottleCount} chilled Niro bottle${res.bottleCount === 1 ? '' : 's'}`,
+          'good'
+        );
+        return;
+      }
+      if (gameState.niroActiveCount > 0) {
+        hud.showToast(`Pressing Niro... ${gameState.niroPressRemainingSeconds}s remaining`);
+        return;
+      }
+      if (gameState.isNightfall) {
+        hud.showToast(
+          'Too late to start a new batch — collect ready goods and weigh at the Kanta',
+          'warn'
+        );
+        return;
+      }
+      cashews.flushPendingToBucket();
+      const allowBucketPull =
+        !gameState.hasBucket ||
+        gameState.bucketState === 'carried' ||
+        canDumpAtStation(orchard.niroPressPos);
+      const bucketSnapshot = [
+        ...gameState.bucketCashews,
+        ...gameState.skewered.map((s) => ({ colorType: s.colorType, isHeirloom: s.isHeirloom }))
+      ];
+      const prevBucket = gameState.bucketCount;
+      const loaded = gameState.startNiroBatch(allowBucketPull);
+      if (loaded <= 0) {
+        hud.showToast('No wet cashews in bucket or Field Crate to press yet', 'warn');
+        return;
+      }
+      sound.playPressStart();
+      if (gameState.bucketCount < prevBucket) {
+        const pullVis = bucketSnapshot.slice(0, Math.min(18, prevBucket - gameState.bucketCount));
+        const hopperPos = orchard.niroPressPos.clone().add(new THREE.Vector3(0, 0.9, 0));
+        if (!gameState.hasBucket) {
+          viewModel.triggerLeftHandDump();
+          cashews.spawnPourParticles(
+            viewModel.getLeftHandWorldPosition(controller.camera),
+            hopperPos,
+            pullVis
+          );
+        } else if (gameState.bucketState === 'carried') {
+          viewModel.triggerBucketPour();
+          cashews.spawnPourParticles(
+            viewModel.getBasketWorldPosition(controller.camera),
+            hopperPos,
+            pullVis
+          );
+        } else {
+          buckets.triggerPourToward(orchard.niroPressPos, gameState.placedBucketPos);
+          cashews.spawnPourParticles(
+            buckets.getRimWorldPosition(gameState),
+            hopperPos,
+            pullVis
+          );
+        }
+      }
+      hud.spawnFloatingPopup(`Pressing ${loaded}`, 'good');
+      hud.showToast(`Loaded ${loaded} wet cashews into Niro Press (15s)`, 'good');
+      break;
+    }
+    case 'drum_roaster': {
+      if (!gameState.hasDrumRoaster) return;
+      if (gameState.roasterReadyCount > 0) {
+        const count = gameState.collectRoasterReady();
+        sound.playRoastReadyCollect();
+        hud.spawnFloatingPopup(`+${count} Roasted`, 'gold');
+        hud.showToast(`Collected ${count} Roasted Kaju (4× base value)!`, 'good');
+        return;
+      }
+      if (gameState.roasterActiveCount > 0) {
+        hud.showToast(`Roasting Kaju... ${gameState.roasterRemainingSeconds}s remaining`);
+        return;
+      }
+      if (gameState.isNightfall) {
+        hud.showToast(
+          'Too late to start a new batch — collect ready goods and weigh at the Kanta',
+          'warn'
+        );
+        return;
+      }
+      const loaded = gameState.startRoasterBatch();
+      if (loaded <= 0) {
+        hud.showToast('Sun-dry cashews on the Angan Mat first before roasting', 'warn');
+        return;
+      }
+      sound.playRoasterStart();
+      hud.spawnFloatingPopup(`Roasting ${loaded}`, 'gold');
+      hud.showToast(`Roasting ${loaded} sun-dried cashews in the Iron Drum (18s)!`, 'good');
+      break;
+    }
+    case 'mandi_board': {
+      if (gameState.dailyMandiBonus) {
+        hud.showToast(`Today's Mandi Rate: ${MANDI_BONUSES[gameState.dailyMandiBonus].shortTitle}`, 'good');
+      } else {
+        hud.showToast('Standard Konkan Mandi Rates today');
+      }
+      break;
+    }
   }
+};
+
+const triggerLevel2CompleteIfReady = (): boolean => {
+  if (!gameState.checkDongarCompleted()) return false;
+  orchard.requestShadowUpdate();
+  needsStaticFrameRender = true;
+  sound.playLevel2CompleteChord();
+  hud.openLevel2Complete(gameState);
+  controller.releaseLock();
+  return true;
 };
 
 hud = new HudManager({
@@ -280,13 +464,14 @@ hud = new HudManager({
     if (startFresh) {
       gameState.resetSave();
       orchard.setActiveZone('courtyard');
-      cashews.setActiveZone('courtyard');
+      cashews.setActiveZone('courtyard', gameState);
       cashews.respawnAll(gameState);
       controller.resetRuntimeState();
     } else {
       orchard.setActiveZone(gameState.activeZone);
-      cashews.setActiveZone(gameState.activeZone);
+      cashews.setActiveZone(gameState.activeZone, gameState);
     }
+    orchard.syncMandiChalkboard(gameState);
     const spawn = orchard.getSpawnPose(gameState.activeZone);
     controller.setPose(spawn.x, spawn.z, spawn.yaw, spawn.pitch);
     orchard.requestShadowUpdate();
@@ -297,7 +482,8 @@ hud = new HudManager({
   onReturnToTitle: () => {
     controller.releaseLock();
     orchard.setActiveZone('courtyard');
-    cashews.setActiveZone('courtyard');
+    orchard.syncMandiChalkboard(gameState);
+    cashews.setActiveZone('courtyard', gameState);
     hud.openTitleScreen(gameState);
   },
   onBuyUpgrade: (def: UpgradeDef) => {
@@ -316,6 +502,7 @@ hud = new HudManager({
   },
   onStartNextMorning: () => {
     cashews.flushPendingToBucket();
+    gameState.flushPulleyCargoToCrate();
     const prevStep = gameState.tutorialStep;
     const summary = gameState.settleEveningSale();
     if (summary.totalEarnings > 0) {
@@ -326,16 +513,20 @@ hud = new HudManager({
       sound.playTutorialChime();
     }
     gameState.startNextMorning();
+    orchard.syncMandiChalkboard(gameState);
     cashews.respawnAll(gameState);
     orchard.requestShadowUpdate();
     needsStaticFrameRender = true;
-    if (summary.totalEarnings > 0) {
-      hud.showToast(
-        `Sold harvest for ₹${summary.totalEarnings.toLocaleString()}! Day ${gameState.day} Morning awaits.`,
-        'good'
-      );
-    } else {
-      hud.showToast(`Day ${gameState.day} Morning — Fresh harvest awaits!`, 'good');
+    const completedNow = triggerLevel2CompleteIfReady();
+    if (!completedNow) {
+      if (summary.totalEarnings > 0) {
+        hud.showToast(
+          `Sold harvest for ₹${summary.totalEarnings.toLocaleString()}! Day ${gameState.day} Morning awaits.`,
+          'good'
+        );
+      } else {
+        hud.showToast(`Day ${gameState.day} Morning — Fresh harvest awaits!`, 'good');
+      }
     }
   },
   onTravelToDongar: () => {
@@ -347,10 +538,16 @@ hud = new HudManager({
     needsStaticFrameRender = true;
     hud.showToast('Dongar Slope unlocked! Use the North Gate trail signpost anytime.', 'good');
   },
+  onContinueEndlessDongar: () => {
+    gameState.enableEndlessMode();
+    needsStaticFrameRender = true;
+    hud.showToast('Sawant Baug thrives! Continue harvesting across Courtyard & Dongar Slope.', 'good');
+  },
   onStartFreshRun: () => {
     gameState.resetSave();
     orchard.setActiveZone('courtyard');
-    cashews.setActiveZone('courtyard');
+    orchard.syncMandiChalkboard(gameState);
+    cashews.setActiveZone('courtyard', gameState);
     cashews.respawnAll(gameState);
     controller.resetRuntimeState();
     const spawn = orchard.getSpawnPose('courtyard');
@@ -377,14 +574,14 @@ hud = new HudManager({
     hud.showToast('Tutorial skipped — happy harvesting!');
   },
   onDebugAddMoney: () => {
-    gameState.balance += 500;
-    gameState.totalRupeesEarned += 500;
+    gameState.balance += 1500;
+    gameState.totalRupeesEarned += 1500;
     if (hud.activeModal === 'shop') {
       hud.renderShop(gameState);
     }
     needsStaticFrameRender = true;
-    hud.spawnFloatingPopup('+₹500', 'gold');
-    hud.showToast('Dev: +₹500 granted', 'good');
+    hud.spawnFloatingPopup('+₹1,500', 'gold');
+    hud.showToast('Dev: +₹1,500 granted', 'good');
   },
   onDebugSkipSunset: () => {
     gameState.dayTime = DAY_DURATION_SECONDS;
@@ -413,7 +610,8 @@ hud = new HudManager({
     hud.closeModals();
     gameState.resetSave();
     orchard.setActiveZone('courtyard');
-    cashews.setActiveZone('courtyard');
+    orchard.syncMandiChalkboard(gameState);
+    cashews.setActiveZone('courtyard', gameState);
     cashews.respawnAll(gameState);
     controller.resetRuntimeState();
     const spawn = orchard.getSpawnPose('courtyard');
@@ -465,7 +663,10 @@ controller = new FirstPersonController(
       }
     },
     onPulseBucketMarker: () => hud.pulseBucketMarker(),
-    isGameplayActive: () => hud.activeModal === null
+    isGameplayActive: () => hud.activeModal === null,
+    onBalanceEarned: () => {
+      triggerLevel2CompleteIfReady();
+    }
   }
 );
 
@@ -503,6 +704,10 @@ window.addEventListener('resize', () => {
   needsStaticFrameRender = true;
 });
 
+window.addEventListener('beforeunload', () => {
+  gameState.save();
+});
+
 // Initialize Title Screen and finish loading splash cleanly after first scene frame
 hud.setLoadingProgress(60);
 hud.openTitleScreen(gameState);
@@ -529,16 +734,51 @@ function animate(now: number): void {
   }
 
   if (isPlaying) {
-    const { dryCompletedCount, sunsetJustReached } = gameState.tick(rawDt);
+    const {
+      dryCompletedCount,
+      niroCompletedCount,
+      roasterCompletedCount,
+      sunsetJustReached
+    } = gameState.tick(rawDt);
     if (dryCompletedCount > 0) {
       sound.playDryComplete();
       hud.showToast(`${dryCompletedCount} cashews finished sun-drying (2.25× value)!`, 'good');
+    }
+    if (niroCompletedCount > 0) {
+      const readyBtls = Math.max(1, Math.round(niroCompletedCount / CASHEWS_PER_NIRO_BOTTLE));
+      sound.playGlassClink();
+      hud.showToast(
+        `Niro Press ready — collect ${readyBtls} chilled Niro bottle${readyBtls === 1 ? '' : 's'}!`,
+        'good'
+      );
+    }
+    if (roasterCompletedCount > 0) {
+      sound.playRoastReadyCollect();
+      hud.showToast(`Drum Roaster finished — collect ${roasterCompletedCount} Roasted Kaju!`, 'good');
     }
     if (sunsetJustReached) {
       hud.showToast(
         'Night has fallen — too dark to harvest. Dump & weigh your yield at the gate.',
         'warn'
       );
+    }
+
+    if (gameState.pulleyState === 'zipping') {
+      gameState.pulleyProgress += rawDt / 3.5;
+      if (gameState.pulleyProgress >= 1) {
+        const delivered = gameState.commitPulleyArrival();
+        sound.playBrassBell();
+        if (delivered > 0) {
+          hud.spawnFloatingPopup(`+${delivered} Base Crate`, 'gold');
+          hud.showToast(`Pulley delivered ${delivered} cashews to Base Crate!`, 'good');
+        }
+      }
+    } else if (gameState.pulleyState === 'returning') {
+      gameState.pulleyProgress += rawDt / 1.2;
+      if (gameState.pulleyProgress >= 1) {
+        gameState.pulleyState = 'idle';
+        gameState.pulleyProgress = 0;
+      }
     }
   }
 
@@ -564,7 +804,7 @@ function animate(now: number): void {
     needsStaticFrameRender = true;
     moveSpeed = controller.update(rawDt);
     orchard.update(rawDt, gameState);
-    cashews.update(rawDt);
+    cashews.update(rawDt, gameState.hasCatchBunds);
     buckets.update(rawDt, gameState);
     viewModel.update(rawDt, moveSpeed, gameState);
 

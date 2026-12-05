@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { SoundEngine } from '../audio/SoundEngine';
 import { BucketManager } from '../entities/BucketManager';
 import { CashewManager, HitPart } from '../entities/CashewManager';
-import { CashewColorType, DEMO_GOAL_RUPEES, GameState } from '../game/GameState';
+import { CashewColorType, DEMO_GOAL_RUPEES, GameState, MANDI_BONUSES, WILD_KOKUM_VALUE } from '../game/GameState';
 import { InteractableType, OrchardScene } from '../world/OrchardScene';
 import { ToolViewModel } from './ToolViewModel';
 
@@ -22,6 +22,7 @@ export interface ControllerCallbacks {
   onTutorialStepComplete: (finishedAll: boolean) => void;
   onPulseBucketMarker: () => void;
   isGameplayActive: () => boolean;
+  onBalanceEarned?: () => void;
 }
 
 export class FirstPersonController {
@@ -138,6 +139,7 @@ export class FirstPersonController {
   }
 
   private lastNightfallToastTime = 0;
+  private lastLeafSweeperToastTime = 0;
 
   private notifyNightfallLocked(): void {
     const now = performance.now();
@@ -148,6 +150,71 @@ export class FirstPersonController {
         'warn'
       );
     }
+  }
+
+  private notifyLeafSweeperRequired(): void {
+    const now = performance.now();
+    if (now - this.lastLeafSweeperToastTime >= 1100) {
+      this.lastLeafSweeperToastTime = now;
+      this.callbacks.onToast(
+        'Dry leaves stacked deep — buy Bamboo Leaf-Sweeper in Workbench Shop',
+        'warn'
+      );
+    }
+  }
+
+  private handleLeafMoundAction(moundId: number): void {
+    if (!this.gameState.hasLeafSweeper) {
+      if (this.gameState.hasBambooStick) {
+        this.viewModel.triggerJab(this.gameState.jabSpeedMultiplier);
+      } else {
+        this.viewModel.triggerGrab();
+      }
+      this.cashews.nudgeLeafMound(moundId);
+      this.sound.playLeafNudge();
+      this.notifyLeafSweeperRequired();
+      return;
+    }
+
+    this.viewModel.triggerLeafSweep();
+    const res = this.cashews.sweepLeafMound(moundId);
+    this.sound.playLeafSweep();
+    this.pitchKick = -0.015;
+    this.rollKick = 0.022;
+
+    if (res.kokumRevealed > 0) {
+      this.callbacks.onFloatingPopup(
+        `+${res.cashewsRevealed} Kaju · +${res.kokumRevealed} Kokum!`,
+        'gold'
+      );
+      this.callbacks.onToast(
+        `Swept leaves! Uncovered ${res.cashewsRevealed} Wild Kaju & ${res.kokumRevealed} Wild Kokum`,
+        'good'
+      );
+    } else if (res.cashewsRevealed > 0) {
+      this.callbacks.onFloatingPopup(`+${res.cashewsRevealed} Wild Kaju`, 'good');
+      this.callbacks.onToast(
+        `Swept leaves! Uncovered ${res.cashewsRevealed} Wild Dongar Kaju`,
+        'good'
+      );
+    }
+  }
+
+  private handleKokumAction(kokumId: number): void {
+    if (this.gameState.hasBambooStick) {
+      this.viewModel.triggerJab(this.gameState.jabSpeedMultiplier);
+    } else {
+      this.viewModel.triggerGrab();
+    }
+    const pos = this.cashews.collectKokum(kokumId);
+    if (!pos) return;
+    this.gameState.earnInstantRupees(WILD_KOKUM_VALUE);
+    this.cashews.spawnJuiceBurst(pos, 'red', true);
+    this.sound.playKokumPluck();
+    this.pitchKick = -0.01;
+    this.callbacks.onFloatingPopup(`Wild Kokum +₹${WILD_KOKUM_VALUE}`, 'gold');
+    this.callbacks.onToast(`Foraged ripe Wild Kokum (+₹${WILD_KOKUM_VALUE})!`, 'good');
+    this.callbacks.onBalanceEarned?.();
   }
 
   private get canProcessGameplayInput(): boolean {
@@ -433,6 +500,20 @@ export class FirstPersonController {
       return;
     }
 
+    // Check Dongar leaf mounds & Wild Kokum first (work cleanly with any tool or stance)
+    if (this.hoveredTreeId === null || this.gameState.toolMode !== 'hook' || !this.gameState.hasBambooStick) {
+      const scanReach = Math.max(this.gameState.reachDistance, 3.6);
+      const preHit = this.raycastCashew(this.gameState.reachDistance, undefined, scanReach);
+      if (preHit?.part === 'leaf_mound') {
+        this.handleLeafMoundAction(preHit.cashewId);
+        return;
+      }
+      if (preHit?.part === 'kokum') {
+        this.handleKokumAction(preHit.cashewId);
+        return;
+      }
+    }
+
     // Phase 0 (Bare Hands) & Phase 1 (Paint Bucket, no Bamboo Pole)
     if (!this.gameState.hasBambooStick) {
       const hit = this.raycastCashew(2.2);
@@ -591,7 +672,12 @@ export class FirstPersonController {
         maxUnoccluded
       );
       if (assisted && (!hit || hit.part === 'nut')) {
-        hit = { cashewId: assisted.id, part: 'bonda', point: assisted.group.position.clone() };
+        hit = {
+          cashewId: assisted.id,
+          part: 'bonda',
+          point: assisted.group.position.clone(),
+          distance: this.camera.position.distanceTo(assisted.group.position)
+        };
       }
     }
 
@@ -681,10 +767,12 @@ export class FirstPersonController {
   }
 
   private raycastCashew(
-    maxDistance: number,
-    precomputedMaxDist?: number
-  ): { cashewId: number; part: HitPart; point: THREE.Vector3 } | null {
-    const effectiveMax = precomputedMaxDist ?? this.getMaxUnoccludedDistance(maxDistance);
+    cashewReach: number,
+    precomputedMaxDist?: number,
+    broadScanDistance?: number
+  ): { cashewId: number; part: HitPart; point: THREE.Vector3; distance: number } | null {
+    const maxDist = broadScanDistance ?? cashewReach;
+    const effectiveMax = precomputedMaxDist ?? this.getMaxUnoccludedDistance(maxDist);
     const targets = this.cashews.getNearbyRaycastTargets(
       this.camera.position.x,
       this.camera.position.y,
@@ -698,11 +786,22 @@ export class FirstPersonController {
     const hits = this.raycaster.intersectObjects(targets, false);
     if (hits.length === 0) return null;
 
-    const obj = hits[0].object;
-    const part = obj.userData.hitPart as HitPart | undefined;
-    const cashewId = obj.userData.cashewId as number | undefined;
-    if (!part || cashewId === undefined) return null;
-    return { cashewId, part, point: hits[0].point };
+    const kokumReach = Math.max(cashewReach, 2.8);
+    const moundReach = Math.max(cashewReach, 3.6);
+
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      const part = h.object.userData.hitPart as HitPart | undefined;
+      const cashewId = h.object.userData.cashewId as number | undefined;
+      if (!part || cashewId === undefined) continue;
+
+      const partLimit =
+        part === 'leaf_mound' ? moundReach : part === 'kokum' ? kokumReach : cashewReach;
+      if (h.distance <= Math.min(partLimit, effectiveMax)) {
+        return { cashewId, part, point: h.point, distance: h.distance };
+      }
+    }
+    return null;
   }
 
   private isNearAnyStation(px: number, pz: number): boolean {
@@ -713,7 +812,11 @@ export class FirstPersonController {
       this.orchard.matPos,
       this.orchard.scalePos,
       this.orchard.terraceGatePos,
-      this.orchard.travelSignPos
+      this.orchard.travelSignPos,
+      this.orchard.pulleyPos,
+      this.orchard.niroPressPos,
+      this.orchard.drumRoasterPos,
+      this.orchard.mandiBoardPos
     ];
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i];
@@ -730,6 +833,7 @@ export class FirstPersonController {
     this.hoveredTreeId = null;
     this.currentContext = { kind: 'default', hint: '' };
     let hoveredRipeCashewId: number | null = null;
+    let hoveredKokumId: number | null = null;
 
     const px = this.camera.position.x;
     const pz = this.camera.position.z;
@@ -752,11 +856,27 @@ export class FirstPersonController {
     }
 
     let stationHitDist = Infinity;
-    let interactHits: THREE.Intersection[] = [];
+    let activeStationType: InteractableType | undefined;
     if (this.isNearAnyStation(px, pz)) {
       this.raycaster.far = Math.min(3.8, maxOcc5);
-      interactHits = this.raycaster.intersectObjects(this.orchard.interactables, false);
-      stationHitDist = interactHits.length > 0 ? interactHits[0].distance : Infinity;
+      const rawInteractHits = this.raycaster.intersectObjects(this.orchard.interactables, false);
+      for (let i = 0; i < rawInteractHits.length; i++) {
+        const t = rawInteractHits[i].object.userData.interactable as InteractableType | undefined;
+        if (!t) continue;
+        if (t === 'rope_pulley' && !this.gameState.hasRopePulley) continue;
+        if (t === 'niro_press' && !this.gameState.hasNiroPress) continue;
+        if (t === 'drum_roaster' && !this.gameState.hasDrumRoaster) continue;
+        if (
+          t === 'mandi_board' &&
+          !this.gameState.upperTerraceUnlocked &&
+          this.gameState.activeZone !== 'dongar'
+        ) {
+          continue;
+        }
+        stationHitDist = rawInteractHits[i].distance;
+        activeStationType = t;
+        break;
+      }
     }
 
     if (bucketHitDist < stationHitDist && bucketHitDist <= 3.2) {
@@ -766,20 +886,19 @@ export class FirstPersonController {
         hint: `[E] Pick Up Bucket (${this.gameState.bucketCount} / ${this.gameState.carryCapacity})`
       };
       this.cashews.setHighlightedCashew(null);
+      this.cashews.setHighlightedKokum(null);
       return;
     }
 
-    if (interactHits.length > 0) {
-      const type = interactHits[0].object.userData.interactable as InteractableType | undefined;
-      if (type) {
-        this.hoveredInteractable = type;
-        this.currentContext = {
-          kind: 'interact',
-          hint: this.getInteractHint(type)
-        };
-        this.cashews.setHighlightedCashew(null);
-        return;
-      }
+    if (activeStationType) {
+      this.hoveredInteractable = activeStationType;
+      this.currentContext = {
+        kind: 'interact',
+        hint: this.getInteractHint(activeStationType)
+      };
+      this.cashews.setHighlightedCashew(null);
+      this.cashews.setHighlightedKokum(null);
+      return;
     }
 
     // 2. Hook mode tree canopy check (broad-phase distance-filtered)
@@ -813,21 +932,55 @@ export class FirstPersonController {
               hint: tree && tree.shakesLeft > 0 ? 'Shake Branch' : 'Branch Empty'
             };
             this.cashews.setHighlightedCashew(null);
+            this.cashews.setHighlightedKokum(null);
             return;
           }
         }
       }
-      this.cashews.setHighlightedCashew(null);
-      return;
     }
 
-    // 3. Cashew raycast check + subtle target highlight
-    const cashewMax = Math.min(this.gameState.reachDistance, maxOcc5);
-    const hit = this.raycastCashew(this.gameState.reachDistance, cashewMax);
+    // 3. Cashew, Leaf Mound & Wild Kokum raycast check + target highlight
+    const scanMax = Math.min(Math.max(this.gameState.reachDistance, 3.6), maxOcc5);
+    const hit = this.raycastCashew(this.gameState.reachDistance, scanMax, scanMax);
     if (hit) {
+      if (hit.part === 'leaf_mound') {
+        if (this.gameState.isNightfall) {
+          this.currentContext = { kind: 'rotten', hint: 'Too dark to sweep' };
+        } else {
+          this.currentContext = this.gameState.hasLeafSweeper
+            ? { kind: 'bonda', hint: '[LMB] Sweep Dry Leaf Mound' }
+            : { kind: 'default', hint: 'Dry Leaf Mound (Need Leaf-Sweeper)' };
+        }
+        this.cashews.setHighlightedCashew(null);
+        this.cashews.setHighlightedKokum(null);
+        return;
+      }
+
+      if (hit.part === 'kokum') {
+        if (this.gameState.isNightfall) {
+          this.currentContext = { kind: 'rotten', hint: 'Too dark to forage' };
+        } else {
+          hoveredKokumId = hit.cashewId;
+          this.currentContext = {
+            kind: 'bonda',
+            hint: `Pluck Wild Kokum (+₹${WILD_KOKUM_VALUE})`
+          };
+        }
+        this.cashews.setHighlightedCashew(null);
+        this.cashews.setHighlightedKokum(hoveredKokumId);
+        return;
+      }
+
+      if (this.gameState.hasBambooStick && this.gameState.toolMode === 'hook') {
+        this.cashews.setHighlightedCashew(null);
+        this.cashews.setHighlightedKokum(null);
+        return;
+      }
+
       if (this.gameState.isNightfall) {
         this.currentContext = { kind: 'rotten', hint: 'Too dark to harvest' };
         this.cashews.setHighlightedCashew(null);
+        this.cashews.setHighlightedKokum(null);
         return;
       }
 
@@ -882,6 +1035,7 @@ export class FirstPersonController {
     }
 
     this.cashews.setHighlightedCashew(hoveredRipeCashewId);
+    this.cashews.setHighlightedKokum(hoveredKokumId);
   }
 
   private getInteractHint(type: InteractableType): string {
@@ -943,6 +1097,44 @@ export class FirstPersonController {
         return '[E] Travel to Dongar Slope';
       case 'travel_courtyard':
         return '[E] Return to Homestead Courtyard';
+      case 'rope_pulley':
+        if (this.gameState.pulleyState === 'zipping') return 'Pulley Crate Zipping Downhill...';
+        if (this.gameState.pulleyState === 'returning') return 'Pulley Crate Returning...';
+        if (hasHarvest) {
+          if (
+            this.gameState.bucketState === 'placed' &&
+            this.xzDist(this.gameState.placedBucketPos, this.orchard.pulleyPos) > 3.5
+          ) {
+            return 'Bring Bucket within 3.5m';
+          }
+          return '[E] Load Pulley Chute (Zip to Base Crate)';
+        }
+        return 'Rope-Pulley Chute (Load Harvest)';
+      case 'niro_press':
+        if (this.gameState.niroReadyCount > 0) {
+          const bottles = Math.max(1, Math.round(this.gameState.niroReadyCount / 5));
+          return `[E] Collect Chilled Niro (${bottles} bottle${bottles === 1 ? '' : 's'})`;
+        }
+        if (this.gameState.niroActiveCount > 0) {
+          return `Pressing Niro... ${this.gameState.niroPressRemainingSeconds}s`;
+        }
+        if (this.gameState.isNightfall) return 'Too dark to start Niro press';
+        return '[E] Load Niro Press (up to 30 wet)';
+      case 'drum_roaster':
+        if (this.gameState.roasterReadyCount > 0) {
+          return `[E] Collect Roasted Kaju (${this.gameState.roasterReadyCount} nuts)`;
+        }
+        if (this.gameState.roasterActiveCount > 0) {
+          return `Roasting Kaju... ${this.gameState.roasterRemainingSeconds}s`;
+        }
+        if (this.gameState.isNightfall) return 'Too dark to start Drum Roaster';
+        if (this.gameState.matDriedCount <= 0) return 'Sun-dry cashews on Mat first';
+        return '[E] Roast Dried Kaju (up to 30 dried)';
+      case 'mandi_board':
+        if (this.gameState.dailyMandiBonus) {
+          return `[E] Mandi Chalkboard · ${MANDI_BONUSES[this.gameState.dailyMandiBonus].shortTitle}`;
+        }
+        return '[E] Morning Mandi Chalkboard';
     }
   }
 
@@ -994,12 +1186,17 @@ export class FirstPersonController {
         const grade = moveDir.x * slope.dhdx + moveDir.z * slope.dhdz;
         if (grade > 0.02) {
           const steepFactor = THREE.MathUtils.clamp((grade - 0.02) / 0.42, 0, 1);
-          const carryLoad =
-            this.gameState.hasBucket && this.gameState.bucketState === 'carried'
-              ? this.gameState.bucketCount / Math.max(1, this.gameState.carryCapacity)
-              : 0;
-          const drag = steepFactor * (0.25 + carryLoad * 0.09);
-          speed *= Math.max(0.62, 1.0 - drag);
+          if (this.orchard.activeZone === 'dongar' && this.gameState.hasDongarBoots) {
+            // Grip Dongar Boots remove climbing drag and grant +8% uphill traction boost
+            speed *= 1.0 + steepFactor * 0.08;
+          } else {
+            const carryLoad =
+              this.gameState.hasBucket && this.gameState.bucketState === 'carried'
+                ? this.gameState.bucketCount / Math.max(1, this.gameState.carryCapacity)
+                : 0;
+            const drag = steepFactor * (0.25 + carryLoad * 0.09);
+            speed *= Math.max(0.62, 1.0 - drag);
+          }
         } else if (grade < -0.02) {
           const downFactor = THREE.MathUtils.clamp((-grade - 0.02) / 0.42, 0, 1);
           speed *= 1.0 + downFactor * 0.11;
@@ -1108,6 +1305,23 @@ export class FirstPersonController {
     }
     if (this.orchard.activeZone === 'courtyard' && !this.gameState.upperTerraceUnlocked) {
       pushBox(this.orchard.terraceBarCollider);
+    }
+    if (this.orchard.activeZone === 'courtyard' && this.gameState.upperTerraceUnlocked) {
+      pushBox(this.orchard.courtyardMandiBoardCollider);
+    }
+    if (this.orchard.activeZone === 'dongar') {
+      if (this.gameState.upperTerraceUnlocked) {
+        pushBox(this.orchard.dongarMandiBoardCollider);
+      }
+      if (this.gameState.hasNiroPress) {
+        pushBox(this.orchard.niroPressCollider);
+      }
+      if (this.gameState.hasDrumRoaster) {
+        pushBox(this.orchard.drumRoasterCollider);
+      }
+      if (this.gameState.dongarCompleted) {
+        pushBox(this.orchard.mandiCartCollider);
+      }
     }
 
     return this.clampPlayableBounds(x, z, prevZ);
