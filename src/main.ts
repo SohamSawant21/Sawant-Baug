@@ -70,6 +70,7 @@ const applyZoneImmediately = (zone: ZoneId, resetRuntime = true) => {
     buckets.pickupBucket(gameState);
   }
   gameState.activeZone = zone;
+  sound.setMusicZone(zone);
   orchard.setActiveZone(zone);
   orchard.syncMandiChalkboard(gameState);
   cashews.setActiveZone(zone, gameState);
@@ -469,11 +470,13 @@ hud = new HudManager({
   onPlayGame: (startFresh: boolean) => {
     if (startFresh) {
       gameState.resetSave();
+      sound.setMusicZone('courtyard');
       orchard.setActiveZone('courtyard');
       cashews.setActiveZone('courtyard', gameState);
       cashews.respawnAll(gameState);
       controller.resetRuntimeState();
     } else {
+      sound.setMusicZone(gameState.activeZone);
       orchard.setActiveZone(gameState.activeZone);
       cashews.setActiveZone(gameState.activeZone, gameState);
     }
@@ -492,6 +495,7 @@ hud = new HudManager({
       buckets.pickupBucket(gameState);
     }
     buckets.update(0, gameState);
+    sound.setMusicZone('courtyard');
     orchard.setActiveZone('courtyard');
     orchard.syncMandiChalkboard(gameState);
     orchard.update(0, gameState);
@@ -557,6 +561,7 @@ hud = new HudManager({
   },
   onStartFreshRun: () => {
     gameState.resetSave();
+    sound.setMusicZone('courtyard');
     orchard.setActiveZone('courtyard');
     orchard.syncMandiChalkboard(gameState);
     cashews.setActiveZone('courtyard', gameState);
@@ -574,6 +579,12 @@ hud = new HudManager({
     gameState.save();
     needsStaticFrameRender = true;
   },
+  onToggleMusic: () => {
+    const enabled = sound.toggleMusicEnabled();
+    needsStaticFrameRender = true;
+    return enabled;
+  },
+  isMusicEnabled: () => sound.isMusicEnabled(),
   onCycleQuality: () => {
     const next = gameState.cycleGraphicsQuality();
     orchard.applyQuality(next, renderer);
@@ -621,6 +632,7 @@ hud = new HudManager({
     hud.closeDebugPanel();
     hud.closeModals();
     gameState.resetSave();
+    sound.setMusicZone('courtyard');
     orchard.setActiveZone('courtyard');
     orchard.syncMandiChalkboard(gameState);
     cashews.setActiveZone('courtyard', gameState);
@@ -738,6 +750,13 @@ function animate(now: number): void {
 
   const isTitle = hud.isTitleMode();
   const isPlaying = hud.activeModal === null && controller.isLocked;
+
+  sound.updateMusicContext({
+    zone: isTitle ? 'courtyard' : gameState.activeZone,
+    dayProgress: isTitle ? 0 : gameState.dayProgress,
+    isNightfall: isTitle ? false : gameState.isNightfall,
+    isDucked: hud.activeModal !== null && hud.activeModal !== 'title'
+  });
 
   if (isPlaying && controller.hitStopTimer > 0) {
     controller.hitStopTimer = Math.max(0, controller.hitStopTimer - rawDt);

@@ -1,4 +1,78 @@
-import { BucketTier } from '../game/GameState';
+import { BucketTier, ZoneId } from '../game/GameState';
+
+const MUSIC_STORAGE_KEY = 'sawant_baug_music_enabled';
+const MUSIC_BASE_GAIN = 0.2;
+
+// Warm Raga Bhupali / D Major Pentatonic frequencies (Hz)
+const BHUPALI_LOW = [146.83, 164.81, 185.0, 220.0, 246.94]; // D3, E3, F#3, A3, B3
+const BHUPALI_MID = [293.66, 329.63, 369.99, 440.0, 493.88]; // D4, E4, F#4, A4, B4
+const BHUPALI_HIGH = [587.33, 659.25, 739.99, 880.0, 987.77]; // D5, E5, F#5, A5, B5
+
+const COURTYARD_PLUCK_PATTERNS: number[][] = [
+  [0, 3, 5, -1, 4, 2, 3, -1],
+  [0, -1, 4, 6, 5, -1, 3, 2],
+  [3, 5, 7, -1, 6, 4, 5, -1],
+  [0, 3, -1, 5, 4, 2, -1, 3]
+];
+
+const DONGAR_PLUCK_PATTERNS: number[][] = [
+  [0, 3, 5, 7, 6, 5, 4, -1],
+  [2, 4, 6, -1, 7, 5, 4, 3],
+  [0, 4, 5, 8, 7, -1, 5, 4],
+  [3, 5, 7, 6, 4, 5, 2, -1]
+];
+
+const COURTYARD_FLUTE_PHRASES: { stepOffset: number; idx: number; beats: number }[][] = [
+  [
+    { stepOffset: 0, idx: 6, beats: 1.5 },
+    { stepOffset: 2, idx: 7, beats: 1.2 },
+    { stepOffset: 4, idx: 8, beats: 2.0 },
+    { stepOffset: 7, idx: 7, beats: 1.8 }
+  ],
+  [
+    { stepOffset: 0, idx: 8, beats: 1.4 },
+    { stepOffset: 2, idx: 9, beats: 1.4 },
+    { stepOffset: 4, idx: 10, beats: 2.4 },
+    { stepOffset: 8, idx: 8, beats: 2.0 }
+  ],
+  [
+    { stepOffset: 0, idx: 7, beats: 1.6 },
+    { stepOffset: 3, idx: 6, beats: 1.4 },
+    { stepOffset: 5, idx: 5, beats: 2.2 }
+  ]
+];
+
+const DONGAR_FLUTE_PHRASES: { stepOffset: number; idx: number; beats: number }[][] = [
+  [
+    { stepOffset: 0, idx: 8, beats: 1.2 },
+    { stepOffset: 2, idx: 9, beats: 1.1 },
+    { stepOffset: 4, idx: 10, beats: 1.8 },
+    { stepOffset: 7, idx: 11, beats: 1.6 },
+    { stepOffset: 9, idx: 10, beats: 2.0 }
+  ],
+  [
+    { stepOffset: 0, idx: 10, beats: 1.3 },
+    { stepOffset: 2, idx: 11, beats: 1.2 },
+    { stepOffset: 4, idx: 12, beats: 2.1 },
+    { stepOffset: 7, idx: 10, beats: 1.7 }
+  ],
+  [
+    { stepOffset: 0, idx: 7, beats: 1.2 },
+    { stepOffset: 2, idx: 8, beats: 1.0 },
+    { stepOffset: 4, idx: 10, beats: 1.6 },
+    { stepOffset: 6, idx: 9, beats: 1.4 },
+    { stepOffset: 8, idx: 8, beats: 2.2 }
+  ]
+];
+
+const SCALE_NOTES = [...BHUPALI_LOW, ...BHUPALI_MID, ...BHUPALI_HIGH];
+
+export interface MusicContextUpdate {
+  zone: ZoneId;
+  dayProgress: number;
+  isNightfall: boolean;
+  isDucked: boolean;
+}
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -6,11 +80,134 @@ export class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
 
+  // Persistent Generative Music Bus & Nodes
+  private musicEnabled = true;
+  private musicGraphReady = false;
+  private musicDryBus: GainNode | null = null;
+  private musicEchoSend: GainNode | null = null;
+  private musicDelay: DelayNode | null = null;
+  private musicEchoFilter: BiquadFilterNode | null = null;
+  private musicEchoFeedback: GainNode | null = null;
+  private musicZoneGain: GainNode | null = null;
+  private musicDayFadeGain: GainNode | null = null;
+  private musicWarmFilter: BiquadFilterNode | null = null;
+  private musicMasterGain: GainNode | null = null;
+  private nightAmbienceGain: GainNode | null = null;
+  private droneOutputGain: GainNode | null = null;
+
+  private musicZone: ZoneId = 'courtyard';
+  private musicDucked = false;
+  private musicDayProgress = 0;
+  private musicIsNightfall = false;
+  private musicTimerId: number | null = null;
+  private nextStepTime = 0;
+  private stepIndex = 0;
+  private barIndex = 0;
+  private activePatternIdx = 0;
+  private nextFluteBar = 2;
+  private scheduledFluteQueue: { triggerStep: number; freq: number; duration: number }[] = [];
+  private nextAmbienceTime = 0;
+
+  private lastTargetMusicMaster = -1;
+  private lastTargetDayFade = -1;
+  private lastTargetNightAmbience = -1;
+
+  private readonly onVisibilityChange = (): void => {
+    if (
+      typeof document !== 'undefined' &&
+      !document.hidden &&
+      this.ctx &&
+      this.ctx.state === 'suspended' &&
+      this.musicEnabled &&
+      !this.muted
+    ) {
+      void this.ctx
+        .resume()
+        .then(() => {
+          this.syncMusicGains(true);
+          this.syncMusicScheduler();
+        })
+        .catch(() => {});
+      return;
+    }
+    this.syncMusicGains(true);
+    this.syncMusicScheduler();
+  };
+
+  constructor() {
+    try {
+      const stored = window.localStorage.getItem(MUSIC_STORAGE_KEY);
+      this.musicEnabled = stored === null ? true : stored !== 'false';
+    } catch {
+      this.musicEnabled = true;
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
+  }
+
+  public isMusicEnabled(): boolean {
+    return this.musicEnabled;
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    if (this.musicEnabled === enabled) return;
+    this.musicEnabled = enabled;
+    try {
+      window.localStorage.setItem(MUSIC_STORAGE_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+    this.syncMusicGains(true);
+    this.syncMusicScheduler();
+  }
+
+  public toggleMusicEnabled(): boolean {
+    this.setMusicEnabled(!this.musicEnabled);
+    return this.musicEnabled;
+  }
+
+  public setMusicZone(zone: ZoneId): void {
+    if (this.musicZone === zone) return;
+    this.musicZone = zone;
+    this.scheduledFluteQueue.length = 0;
+    this.activePatternIdx = 0;
+    this.nextFluteBar = this.barIndex + 1;
+
+    if (this.ctx && this.musicZoneGain) {
+      const now = this.ctx.currentTime;
+      const g = this.musicZoneGain.gain;
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(0.06, now, 0.12);
+      g.setTargetAtTime(1.0, now + 0.28, 0.16);
+    }
+  }
+
+  public updateMusicContext(next: MusicContextUpdate): void {
+    if (next.zone !== this.musicZone) {
+      this.setMusicZone(next.zone);
+    }
+    const dayDelta = Math.abs(next.dayProgress - this.musicDayProgress);
+    if (
+      this.musicDucked === next.isDucked &&
+      this.musicIsNightfall === next.isNightfall &&
+      dayDelta < 0.012
+    ) {
+      return;
+    }
+    this.musicDucked = next.isDucked;
+    this.musicDayProgress = next.dayProgress;
+    this.musicIsNightfall = next.isNightfall;
+    this.syncMusicGains(false);
+  }
+
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setValueAtTime(muted ? 0 : 1, this.ctx.currentTime);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.03);
     }
+    this.syncMusicGains(true);
+    this.syncMusicScheduler();
   }
 
   public isMuted(): boolean {
@@ -26,9 +223,19 @@ export class SoundEngine {
       this.masterGain.gain.value = this.muted ? 0 : 1;
       this.masterGain.connect(this.ctx.destination);
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
+      this.initMusicGraph(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx
+        .resume()
+        .then(() => {
+          this.syncMusicGains(true);
+          this.syncMusicScheduler();
+        })
+        .catch(() => {});
+    } else {
+      this.syncMusicGains(true);
+      this.syncMusicScheduler();
     }
   }
 
@@ -1027,5 +1234,508 @@ export class SoundEngine {
       osc.start(t);
       osc.stop(t + 1.2);
     });
+  }
+
+  private initMusicGraph(ctx: AudioContext): void {
+    if (this.musicGraphReady || !this.masterGain) return;
+    this.musicGraphReady = true;
+
+    this.musicMasterGain = ctx.createGain();
+    this.musicMasterGain.gain.value = 0;
+    this.musicMasterGain.connect(this.masterGain);
+
+    this.musicWarmFilter = ctx.createBiquadFilter();
+    this.musicWarmFilter.type = 'lowpass';
+    this.musicWarmFilter.frequency.value = 2600;
+    this.musicWarmFilter.Q.value = 0.45;
+    this.musicWarmFilter.connect(this.musicMasterGain);
+
+    this.musicDayFadeGain = ctx.createGain();
+    this.musicDayFadeGain.gain.value = 1;
+    this.musicDayFadeGain.connect(this.musicWarmFilter);
+
+    this.musicZoneGain = ctx.createGain();
+    this.musicZoneGain.gain.value = 1;
+    this.musicZoneGain.connect(this.musicDayFadeGain);
+
+    this.musicDryBus = ctx.createGain();
+    this.musicDryBus.gain.value = 1;
+    this.musicDryBus.connect(this.musicZoneGain);
+
+    // Subtle warm acoustic echo send shared across melodic voices
+    this.musicEchoSend = ctx.createGain();
+    this.musicEchoSend.gain.value = 0.24;
+    this.musicDelay = ctx.createDelay(1.0);
+    this.musicDelay.delayTime.value = 0.31;
+    this.musicEchoFilter = ctx.createBiquadFilter();
+    this.musicEchoFilter.type = 'lowpass';
+    this.musicEchoFilter.frequency.value = 1400;
+    this.musicEchoFeedback = ctx.createGain();
+    this.musicEchoFeedback.gain.value = 0.22;
+
+    this.musicDryBus.connect(this.musicEchoSend);
+    this.musicEchoSend.connect(this.musicDelay);
+    this.musicDelay.connect(this.musicEchoFilter);
+    this.musicEchoFilter.connect(this.musicEchoFeedback);
+    this.musicEchoFeedback.connect(this.musicDelay);
+    this.musicEchoFilter.connect(this.musicZoneGain);
+
+    // Evening cricket / breeze ambience sub-bus (still respects musicMasterGain & mute)
+    this.nightAmbienceGain = ctx.createGain();
+    this.nightAmbienceGain.gain.value = 0;
+    this.nightAmbienceGain.connect(this.musicMasterGain);
+
+    // Persistent Warm Tanpura-Style Drone (D3 + slightly detuned D3 + fifth A3, zero node leaks)
+    const droneFilter = ctx.createBiquadFilter();
+    droneFilter.type = 'lowpass';
+    droneFilter.frequency.value = 540;
+    droneFilter.Q.value = 0.4;
+
+    const droneBreathGain = ctx.createGain();
+    droneBreathGain.gain.value = 0.85;
+
+    this.droneOutputGain = ctx.createGain();
+    this.droneOutputGain.gain.value = 0.045;
+
+    droneFilter.connect(droneBreathGain);
+    droneBreathGain.connect(this.droneOutputGain);
+    this.droneOutputGain.connect(this.musicZoneGain);
+
+    const droneRoot = ctx.createOscillator();
+    droneRoot.type = 'sine';
+    droneRoot.frequency.value = 146.83; // D3
+    const droneRootGain = ctx.createGain();
+    droneRootGain.gain.value = 0.62;
+    droneRoot.connect(droneRootGain);
+    droneRootGain.connect(droneFilter);
+
+    const droneShimmer = ctx.createOscillator();
+    droneShimmer.type = 'triangle';
+    droneShimmer.frequency.value = 147.0; // subtle warm chorus beat
+    const droneShimmerGain = ctx.createGain();
+    droneShimmerGain.gain.value = 0.22;
+    droneShimmer.connect(droneShimmerGain);
+    droneShimmerGain.connect(droneFilter);
+
+    const droneFifth = ctx.createOscillator();
+    droneFifth.type = 'sine';
+    droneFifth.frequency.value = 220.0; // A3
+    const droneFifthGain = ctx.createGain();
+    droneFifthGain.gain.value = 0.42;
+    droneFifth.connect(droneFifthGain);
+    droneFifthGain.connect(droneFilter);
+
+    const droneLfo = ctx.createOscillator();
+    droneLfo.type = 'sine';
+    droneLfo.frequency.value = 0.09;
+    const droneLfoDepth = ctx.createGain();
+    droneLfoDepth.gain.value = 0.14;
+    droneLfo.connect(droneLfoDepth);
+    droneLfoDepth.connect(droneBreathGain.gain);
+
+    const now = ctx.currentTime;
+    droneRoot.start(now);
+    droneShimmer.start(now);
+    droneFifth.start(now);
+    droneLfo.start(now);
+
+    this.syncMusicGains(true);
+  }
+
+  private syncMusicGains(force: boolean): void {
+    if (!this.ctx || !this.musicMasterGain || !this.musicDayFadeGain || !this.nightAmbienceGain) {
+      return;
+    }
+
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    const duckMult = this.musicDucked ? 0.38 : 1.0;
+    const targetMaster =
+      !this.musicEnabled || this.muted || hidden ? 0 : MUSIC_BASE_GAIN * duckMult;
+
+    let targetDayFade = 1.0;
+    let targetNight = 0.0;
+    if (this.musicIsNightfall) {
+      targetDayFade = 0.0;
+      targetNight = 0.9;
+    } else if (this.musicDayProgress > 0.72) {
+      const t = Math.min(1, Math.max(0, (this.musicDayProgress - 0.72) / 0.28));
+      targetDayFade = 1.0 - t * 0.78;
+      targetNight = t * 0.52;
+    }
+
+    const now = this.ctx.currentTime;
+    if (force || Math.abs(targetMaster - this.lastTargetMusicMaster) > 0.004) {
+      this.lastTargetMusicMaster = targetMaster;
+      this.musicMasterGain.gain.setTargetAtTime(targetMaster, now, 0.09);
+    }
+    if (force || Math.abs(targetDayFade - this.lastTargetDayFade) > 0.01) {
+      this.lastTargetDayFade = targetDayFade;
+      this.musicDayFadeGain.gain.setTargetAtTime(targetDayFade, now, 0.25);
+    }
+    if (force || Math.abs(targetNight - this.lastTargetNightAmbience) > 0.01) {
+      this.lastTargetNightAmbience = targetNight;
+      this.nightAmbienceGain.gain.setTargetAtTime(targetNight, now, 0.3);
+    }
+  }
+
+  private syncMusicScheduler(): void {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    const shouldRun =
+      Boolean(this.ctx) &&
+      this.ctx!.state === 'running' &&
+      this.musicEnabled &&
+      !this.muted &&
+      !hidden;
+
+    if (!shouldRun) {
+      if (this.musicTimerId !== null) {
+        window.clearInterval(this.musicTimerId);
+        this.musicTimerId = null;
+      }
+      return;
+    }
+
+    if (this.musicTimerId === null && this.ctx) {
+      this.nextStepTime = this.ctx.currentTime + 0.08;
+      this.nextAmbienceTime = this.ctx.currentTime + 0.5;
+      this.musicTimerId = window.setInterval(() => {
+        this.tickMusicScheduler();
+      }, 140);
+    }
+  }
+
+  private tickMusicScheduler(): void {
+    if (!this.ctx || !this.musicDryBus || this.ctx.state !== 'running') return;
+    if (this.muted || !this.musicEnabled || (typeof document !== 'undefined' && document.hidden)) {
+      return;
+    }
+
+    const horizon = this.ctx.currentTime + 0.26;
+    if (this.nextStepTime < this.ctx.currentTime - 0.1) {
+      this.nextStepTime = this.ctx.currentTime + 0.05;
+    }
+
+    const bpm = this.musicZone === 'dongar' ? 98 : 82;
+    const stepDur = 60 / bpm / 2; // Eighth-note grid
+
+    while (this.nextStepTime < horizon) {
+      if (!this.musicIsNightfall || this.lastTargetDayFade > 0.04) {
+        this.scheduleMusicalStep(this.nextStepTime, stepDur);
+      }
+      this.nextStepTime += stepDur;
+      this.stepIndex++;
+    }
+
+    // Subtle procedural cricket & Konkan evening breeze when sunset/nightfall active
+    if (this.musicIsNightfall || this.musicDayProgress > 0.74) {
+      if (this.nextAmbienceTime < this.ctx.currentTime) {
+        this.nextAmbienceTime = this.ctx.currentTime + 0.1;
+      }
+      while (this.nextAmbienceTime < horizon + 0.4) {
+        this.scheduleNightAmbience(this.nextAmbienceTime);
+        this.nextAmbienceTime += 1.4 + Math.random() * 1.9;
+      }
+    }
+  }
+
+  private scheduleMusicalStep(time: number, stepDur: number): void {
+    const stepInBar = this.stepIndex % 8;
+    if (stepInBar === 0) {
+      if (this.stepIndex > 0) {
+        this.barIndex++;
+      }
+      const pool = this.musicZone === 'dongar' ? DONGAR_PLUCK_PATTERNS : COURTYARD_PLUCK_PATTERNS;
+      if (this.barIndex % 2 === 0) {
+        this.activePatternIdx = (this.activePatternIdx + (Math.random() < 0.65 ? 1 : 2)) % pool.length;
+      }
+
+      if (this.barIndex >= this.nextFluteBar) {
+        const phrases =
+          this.musicZone === 'dongar' ? DONGAR_FLUTE_PHRASES : COURTYARD_FLUTE_PHRASES;
+        const phrase = phrases[Math.floor(Math.random() * phrases.length)];
+        this.scheduledFluteQueue.length = 0;
+        for (const note of phrase) {
+          this.scheduledFluteQueue.push({
+            triggerStep: this.stepIndex + note.stepOffset,
+            freq: SCALE_NOTES[Math.min(SCALE_NOTES.length - 1, Math.max(0, note.idx))],
+            duration: note.beats * stepDur * 2
+          });
+        }
+        const pauseBars = this.musicZone === 'dongar' ? 2 + Math.floor(Math.random() * 2) : 3 + Math.floor(Math.random() * 2);
+        this.nextFluteBar = this.barIndex + pauseBars;
+      }
+    }
+
+    // 1. Acoustic Plucked String arpeggio
+    const patterns = this.musicZone === 'dongar' ? DONGAR_PLUCK_PATTERNS : COURTYARD_PLUCK_PATTERNS;
+    const pat = patterns[this.activePatternIdx];
+    const scaleOffset = this.musicZone === 'dongar' ? 2 : 0;
+    const noteIdx = pat[stepInBar];
+    if (noteIdx >= 0) {
+      const skipChance = this.musicZone === 'dongar' ? 0.14 : 0.22;
+      if (stepInBar === 0 || Math.random() > skipChance) {
+        const clamped = Math.min(SCALE_NOTES.length - 1, Math.max(0, noteIdx + scaleOffset));
+        const vel = stepInBar === 0 ? 0.92 : stepInBar === 4 ? 0.8 : 0.6 + Math.random() * 0.18;
+        this.playMusicPluck(SCALE_NOTES[clamped], time, vel);
+      }
+    }
+
+    // 2. Lyrical Breathy Bansuri lead
+    for (let i = this.scheduledFluteQueue.length - 1; i >= 0; i--) {
+      const q = this.scheduledFluteQueue[i];
+      if (q.triggerStep === this.stepIndex) {
+        this.playMusicBansuri(q.freq, time, q.duration, 0.78 + Math.random() * 0.16);
+        this.scheduledFluteQueue.splice(i, 1);
+      } else if (q.triggerStep < this.stepIndex) {
+        this.scheduledFluteQueue.splice(i, 1);
+      }
+    }
+
+    // 3. Understated Soft Hand Percussion on Dongar Slope only
+    if (this.musicZone === 'dongar') {
+      if (stepInBar === 0 || stepInBar === 4) {
+        this.playSoftHandDrum(stepInBar === 0, time);
+      } else if ((stepInBar === 3 || stepInBar === 6) && Math.random() < 0.75) {
+        this.playSoftHandDrum(false, time);
+      }
+    }
+  }
+
+  private playMusicPluck(freq: number, time: number, velocity: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.musicDryBus) return;
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'triangle';
+    osc1.frequency.setValueAtTime(freq, time);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(freq * 2, time);
+
+    const harmonicGain = ctx.createGain();
+    harmonicGain.gain.value = 0.2;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.Q.value = 0.65;
+    const startCut = Math.min(2200, freq * 3.8 + velocity * 700);
+    const endCut = Math.max(420, freq * 1.35);
+    filter.frequency.setValueAtTime(startCut, time);
+    filter.frequency.exponentialRampToValueAtTime(endCut, time + 0.65);
+
+    const env = ctx.createGain();
+    const dur = 1.0 + Math.random() * 0.45;
+    env.gain.setValueAtTime(0.0001, time);
+    env.gain.linearRampToValueAtTime(0.16 * velocity, time + 0.008);
+    env.gain.exponentialRampToValueAtTime(0.0008, time + dur);
+
+    osc1.connect(filter);
+    osc2.connect(harmonicGain);
+    harmonicGain.connect(filter);
+    filter.connect(env);
+    env.connect(this.musicDryBus);
+
+    osc1.start(time);
+    osc2.start(time);
+    osc1.stop(time + dur + 0.04);
+    osc2.stop(time + dur + 0.04);
+
+    osc1.onended = () => {
+      osc1.disconnect();
+      osc2.disconnect();
+      harmonicGain.disconnect();
+      filter.disconnect();
+      env.disconnect();
+    };
+  }
+
+  private playMusicBansuri(freq: number, time: number, duration: number, velocity: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.musicDryBus) return;
+
+    const dur = Math.max(0.55, duration);
+    const attack = Math.min(0.13, dur * 0.22);
+    const release = Math.min(0.42, dur * 0.34);
+
+    const mainOsc = ctx.createOscillator();
+    mainOsc.type = 'sine';
+    mainOsc.frequency.setValueAtTime(freq * 0.992, time);
+    mainOsc.frequency.linearRampToValueAtTime(freq, time + attack * 0.9);
+
+    const overtoneOsc = ctx.createOscillator();
+    overtoneOsc.type = 'sine';
+    overtoneOsc.frequency.setValueAtTime(freq * 2, time);
+    const overtoneGain = ctx.createGain();
+    overtoneGain.gain.value = 0.13;
+
+    // Gentle delayed vibrato (~4.8 Hz, ~5 cents)
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(4.8, time);
+    const lfoDepth = ctx.createGain();
+    lfoDepth.gain.setValueAtTime(0, time);
+    lfoDepth.gain.linearRampToValueAtTime(freq * 0.003, time + Math.min(0.45, dur * 0.45));
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(mainOsc.frequency);
+    lfoDepth.connect(overtoneOsc.frequency);
+
+    const fluteFilter = ctx.createBiquadFilter();
+    fluteFilter.type = 'lowpass';
+    fluteFilter.frequency.setValueAtTime(2100, time);
+    fluteFilter.Q.value = 0.5;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, time);
+    env.gain.linearRampToValueAtTime(0.14 * velocity, time + attack);
+    const sustainEnd = Math.max(time + attack + 0.05, time + dur - release);
+    env.gain.setValueAtTime(0.125 * velocity, sustainEnd);
+    env.gain.exponentialRampToValueAtTime(0.0006, time + dur);
+
+    mainOsc.connect(fluteFilter);
+    overtoneOsc.connect(overtoneGain);
+    overtoneGain.connect(fluteFilter);
+    fluteFilter.connect(env);
+    env.connect(this.musicDryBus);
+
+    // Whisper-quiet breath onset transient
+    let breathSrc: AudioBufferSourceNode | null = null;
+    let breathFilter: BiquadFilterNode | null = null;
+    let breathGain: GainNode | null = null;
+    if (this.noiseBuffer) {
+      breathSrc = ctx.createBufferSource();
+      breathSrc.buffer = this.noiseBuffer;
+      breathFilter = ctx.createBiquadFilter();
+      breathFilter.type = 'bandpass';
+      breathFilter.frequency.setValueAtTime(Math.min(2300, freq * 1.9), time);
+      breathFilter.Q.value = 2.4;
+      breathGain = ctx.createGain();
+      breathGain.gain.setValueAtTime(0.0001, time);
+      breathGain.gain.linearRampToValueAtTime(0.017 * velocity, time + attack * 0.7);
+      breathGain.gain.exponentialRampToValueAtTime(0.0001, time + Math.min(0.26, dur * 0.65));
+      breathSrc.connect(breathFilter);
+      breathFilter.connect(breathGain);
+      breathGain.connect(this.musicDryBus);
+      breathSrc.start(time, Math.random() * 0.6, Math.min(0.28, dur * 0.7));
+    }
+
+    mainOsc.start(time);
+    overtoneOsc.start(time);
+    lfo.start(time);
+    const stopAt = time + dur + 0.05;
+    mainOsc.stop(stopAt);
+    overtoneOsc.stop(stopAt);
+    lfo.stop(stopAt);
+
+    mainOsc.onended = () => {
+      mainOsc.disconnect();
+      overtoneOsc.disconnect();
+      overtoneGain.disconnect();
+      lfo.disconnect();
+      lfoDepth.disconnect();
+      fluteFilter.disconnect();
+      env.disconnect();
+      breathSrc?.disconnect();
+      breathFilter?.disconnect();
+      breathGain?.disconnect();
+    };
+  }
+
+  private playSoftHandDrum(isAccent: boolean, time: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.musicDryBus) return;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isAccent ? 140 : 122, time);
+    osc.frequency.exponentialRampToValueAtTime(78, time + 0.072);
+
+    const drumGain = ctx.createGain();
+    const peak = isAccent ? 0.088 : 0.052;
+    drumGain.gain.setValueAtTime(0.0001, time);
+    drumGain.gain.linearRampToValueAtTime(peak, time + 0.005);
+    drumGain.gain.exponentialRampToValueAtTime(0.0005, time + 0.16);
+
+    osc.connect(drumGain);
+    drumGain.connect(this.musicDryBus);
+    osc.start(time);
+    osc.stop(time + 0.18);
+
+    let brushSrc: AudioBufferSourceNode | null = null;
+    let brushFilter: BiquadFilterNode | null = null;
+    let brushGain: GainNode | null = null;
+    if (this.noiseBuffer) {
+      brushSrc = ctx.createBufferSource();
+      brushSrc.buffer = this.noiseBuffer;
+      brushFilter = ctx.createBiquadFilter();
+      brushFilter.type = 'lowpass';
+      brushFilter.frequency.setValueAtTime(620, time);
+      brushGain = ctx.createGain();
+      brushGain.gain.setValueAtTime(0.0001, time);
+      brushGain.gain.linearRampToValueAtTime(isAccent ? 0.018 : 0.012, time + 0.006);
+      brushGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.068);
+      brushSrc.connect(brushFilter);
+      brushFilter.connect(brushGain);
+      brushGain.connect(this.musicDryBus);
+      brushSrc.start(time, Math.random() * 0.7, 0.08);
+    }
+
+    osc.onended = () => {
+      osc.disconnect();
+      drumGain.disconnect();
+      brushSrc?.disconnect();
+      brushFilter?.disconnect();
+      brushGain?.disconnect();
+    };
+  }
+
+  private scheduleNightAmbience(time: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.nightAmbienceGain) return;
+
+    // Gentle 3-pulse evening cricket chirp cluster
+    const pulseCount = 2 + Math.floor(Math.random() * 2);
+    const baseFreq = 3550 + Math.random() * 380;
+    for (let i = 0; i < pulseCount; i++) {
+      const t = time + i * 0.052;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(baseFreq, t);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.016, t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.036);
+      osc.connect(gain);
+      gain.connect(this.nightAmbienceGain);
+      osc.start(t);
+      osc.stop(t + 0.042);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+    }
+
+    // Occasional soft warm night breeze puff
+    if (this.noiseBuffer && Math.random() < 0.45) {
+      const breeze = ctx.createBufferSource();
+      breeze.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(420, time);
+      filter.Q.value = 0.85;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, time);
+      gain.gain.linearRampToValueAtTime(0.014, time + 0.45);
+      gain.gain.exponentialRampToValueAtTime(0.0001, time + 1.25);
+      breeze.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.nightAmbienceGain);
+      breeze.start(time, Math.random() * 0.2, 1.3);
+      breeze.onended = () => {
+        breeze.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      };
+    }
   }
 }

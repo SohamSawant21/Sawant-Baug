@@ -478,6 +478,22 @@ body,
   display: inline-block;
 }
 
+.icon-btn .svg-music-off {
+  display: none;
+}
+
+.icon-btn.is-off {
+  opacity: 0.78;
+}
+
+.icon-btn.is-off .svg-music-on {
+  display: none;
+}
+
+.icon-btn.is-off .svg-music-off {
+  display: inline-block;
+}
+
 .tutorial-panel {
   width: 270px;
   background: rgba(245, 239, 230, 0.92);

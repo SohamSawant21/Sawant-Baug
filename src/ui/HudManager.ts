@@ -27,6 +27,10 @@ const SPEAKER_ON_SVG = `<svg class="svg-sound-on" width="14" height="14" viewBox
 
 const SPEAKER_OFF_SVG = `<svg class="svg-sound-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>`;
 
+const MUSIC_ON_SVG = `<svg class="svg-music-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`;
+
+const MUSIC_OFF_SVG = `<svg class="svg-music-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><line x1="3" y1="3" x2="21" y2="21"/></svg>`;
+
 const CHECK_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
 
 export type ActiveModalType =
@@ -49,6 +53,8 @@ export interface HudActions {
   onContinueEndlessDongar?: () => void;
   onStartFreshRun: () => void;
   onToggleMute: () => void;
+  onToggleMusic: () => boolean;
+  isMusicEnabled: () => boolean;
   onCycleQuality: () => GraphicsQuality;
   onSkipTutorial: () => void;
   onDebugAddMoney: () => void;
@@ -110,7 +116,10 @@ export class HudManager {
   private kbHookEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
   private muteLabelEl!: HTMLElement;
+  private musicBtnEl!: HTMLButtonElement;
+  private musicLabelEl!: HTMLElement;
   private pauseMuteBtnEl!: HTMLButtonElement;
+  private pauseMusicBtnEl!: HTMLButtonElement;
   private pauseQualityBtnEl!: HTMLButtonElement;
   private pauseSkipTutBtnEl!: HTMLButtonElement;
 
@@ -190,6 +199,7 @@ export class HudManager {
   private lastPauseSkipDisp = '';
   private lastFaded: boolean | null = null;
   private lastIsMuted: boolean | null = null;
+  private lastIsMusicEnabled: boolean | null = null;
   private lastQualityLabel = '';
   private lastMarkerVisible: boolean | null = null;
   private lastMarkerLeft = '';
@@ -266,6 +276,9 @@ export class HudManager {
 
       <div class="hud-top-right gameplay-hud">
         <div class="top-right-buttons">
+          <button class="icon-btn" id="hud-music-btn" title="Toggle Background Music">
+            ${MUSIC_ON_SVG}${MUSIC_OFF_SVG}<span id="hud-music-label">Music: On</span>
+          </button>
           <button class="icon-btn" id="hud-mute-btn" title="Toggle Sound (M)">
             ${SPEAKER_ON_SVG}${SPEAKER_OFF_SVG}<span id="hud-mute-label">Sound</span>
           </button>
@@ -344,6 +357,7 @@ export class HudManager {
             <button class="secondary-btn" id="btn-pause-howto">How to Play</button>
             <button class="secondary-btn" id="btn-pause-skip-tutorial" style="display:none">Skip Tutorial</button>
             <button class="secondary-btn" id="btn-pause-mute">Sound: On</button>
+            <button class="secondary-btn" id="btn-pause-music">Music: On</button>
             <button class="secondary-btn" id="btn-pause-quality">Graphics: Balanced</button>
             <button class="secondary-btn" id="btn-pause-fullscreen">Toggle Fullscreen</button>
             <button class="secondary-btn" id="btn-pause-title">Return to Title</button>
@@ -494,7 +508,10 @@ export class HudManager {
     this.kbHookEl = document.getElementById('hud-kb-hook')!;
     this.muteBtnEl = document.getElementById('hud-mute-btn') as HTMLButtonElement;
     this.muteLabelEl = document.getElementById('hud-mute-label')!;
+    this.musicBtnEl = document.getElementById('hud-music-btn') as HTMLButtonElement;
+    this.musicLabelEl = document.getElementById('hud-music-label')!;
     this.pauseMuteBtnEl = document.getElementById('btn-pause-mute') as HTMLButtonElement;
+    this.pauseMusicBtnEl = document.getElementById('btn-pause-music') as HTMLButtonElement;
     this.pauseQualityBtnEl = document.getElementById('btn-pause-quality') as HTMLButtonElement;
     this.pauseSkipTutBtnEl = document.getElementById('btn-pause-skip-tutorial') as HTMLButtonElement;
 
@@ -543,6 +560,10 @@ export class HudManager {
     });
     this.pauseMuteBtnEl.addEventListener('click', () => {
       this.actions.onToggleMute();
+    });
+    this.pauseMusicBtnEl.addEventListener('click', () => {
+      const enabled = this.actions.onToggleMusic();
+      this.syncMusicLabel(enabled);
     });
     this.pauseQualityBtnEl.addEventListener('click', () => {
       const next = this.actions.onCycleQuality();
@@ -633,6 +654,11 @@ export class HudManager {
     this.muteBtnEl.addEventListener('click', () => {
       this.actions.onToggleMute();
     });
+    this.musicBtnEl.addEventListener('click', () => {
+      const enabled = this.actions.onToggleMusic();
+      this.syncMusicLabel(enabled);
+    });
+    this.syncMusicLabel(this.actions.isMusicEnabled());
 
     document.getElementById('dbg-add-money')!.addEventListener('click', () => {
       this.actions.onDebugAddMoney();
@@ -1202,6 +1228,15 @@ export class HudManager {
     this.viewportH = h;
   }
 
+  public syncMusicLabel(enabled: boolean): void {
+    if (this.lastIsMusicEnabled === enabled) return;
+    this.lastIsMusicEnabled = enabled;
+    const text = enabled ? 'Music: On' : 'Music: Off';
+    this.musicLabelEl.textContent = text;
+    this.musicBtnEl.classList.toggle('is-off', !enabled);
+    this.pauseMusicBtnEl.textContent = text;
+  }
+
   public syncQualityLabel(quality: GraphicsQuality): void {
     const label =
       quality === 'high'
@@ -1551,6 +1586,7 @@ export class HudManager {
       this.pauseMuteBtnEl.textContent = gameState.isMuted ? 'Sound: Off' : 'Sound: On';
     }
 
+    this.syncMusicLabel(this.actions.isMusicEnabled());
     this.syncQualityLabel(gameState.graphicsQuality);
   }
 
