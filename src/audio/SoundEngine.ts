@@ -85,15 +85,15 @@ export class SoundEngine {
   }
 
   /** Bare-hand grab pop */
-  public playPickBare(): void {
+  public playPickBare(isHeirloom = false): void {
     const ctx = this.ensureReady();
     if (!ctx) return;
 
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(240, now);
-    osc.frequency.exponentialRampToValueAtTime(420, now + 0.06);
+    osc.frequency.setValueAtTime(isHeirloom ? 290 : 240, now);
+    osc.frequency.exponentialRampToValueAtTime(isHeirloom ? 520 : 420, now + 0.06);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.11, now);
@@ -103,10 +103,24 @@ export class SoundEngine {
     gain.connect(this.out);
     osc.start(now);
     osc.stop(now + 0.09);
+
+    if (isHeirloom) {
+      const chime = ctx.createOscillator();
+      chime.type = 'sine';
+      chime.frequency.setValueAtTime(880, now);
+      chime.frequency.exponentialRampToValueAtTime(1046.5, now + 0.09);
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.045, now);
+      cg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      chime.connect(cg);
+      cg.connect(this.out);
+      chime.start(now);
+      chime.stop(now + 0.13);
+    }
   }
 
   /** Juicy low-pass thwack-squish when skewering a ripe bonda; pitch rises with stack combo */
-  public playSkewerBonda(stackIndex: number): void {
+  public playSkewerBonda(stackIndex: number, isHeirloom = false): void {
     const ctx = this.ensureReady();
     if (!ctx || !this.noiseBuffer) return;
 
@@ -127,6 +141,21 @@ export class SoundEngine {
     oscGain.connect(this.out);
     osc.start(now);
     osc.stop(now + 0.11);
+
+    // Subtle higher harmonic bell overtone for Wild Dongar Kaju
+    if (isHeirloom) {
+      const chime = ctx.createOscillator();
+      chime.type = 'sine';
+      chime.frequency.setValueAtTime(880 * pitchBoost, now);
+      chime.frequency.exponentialRampToValueAtTime(1174.66 * pitchBoost, now + 0.11);
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.06, now);
+      cg.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      chime.connect(cg);
+      cg.connect(this.out);
+      chime.start(now);
+      chime.stop(now + 0.16);
+    }
 
     // Juicy squish burst
     const noise = ctx.createBufferSource();

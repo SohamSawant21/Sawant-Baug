@@ -1,8 +1,28 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { DEMO_GOAL_RUPEES, GameState, GraphicsQuality } from '../game/GameState';
+import { DEMO_GOAL_RUPEES, GameState, GraphicsQuality, ZoneId } from '../game/GameState';
 
-export type InteractableType = 'crate' | 'shop' | 'mat' | 'scale' | 'terrace_gate';
+export type InteractableType =
+  | 'crate'
+  | 'shop'
+  | 'mat'
+  | 'scale'
+  | 'terrace_gate'
+  | 'travel_dongar'
+  | 'travel_courtyard';
+
+export interface GroundSlope {
+  dhdx: number;
+  dhdz: number;
+  normal: THREE.Vector3;
+}
+
+export interface PlayableBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
 
 export interface CashewTree {
   id: number;
@@ -35,6 +55,17 @@ interface PalmSway {
   speed: number;
 }
 
+interface SoaringBird {
+  centerX: number;
+  centerZ: number;
+  baseY: number;
+  radiusX: number;
+  radiusZ: number;
+  speed: number;
+  phase: number;
+  scale: number;
+}
+
 export interface OccluderEntry {
   mesh: THREE.Object3D;
   x: number;
@@ -49,16 +80,61 @@ export interface TreeCanopyEntry {
   radius: number;
 }
 
+interface ZoneData {
+  id: ZoneId;
+  root: THREE.Group;
+  cashewRoot: THREE.Group;
+  trees: CashewTree[];
+  interactables: THREE.Object3D[];
+  treeCanopyTargets: THREE.Object3D[];
+  treeCanopyEntries: TreeCanopyEntry[];
+  occluders: THREE.Object3D[];
+  occluderEntries: OccluderEntry[];
+  circleColliders: ColliderCircle[];
+  boxColliders: ColliderBox[];
+  bounds: PlayableBounds;
+  spawnPose: { x: number; z: number; yaw: number; pitch: number };
+  shadowCenter: THREE.Vector3;
+  shadowHalfExtent: number;
+  workbenchPos: THREE.Vector3;
+  cratePos: THREE.Vector3;
+  matPos: THREE.Vector3;
+  scalePos: THREE.Vector3;
+  terraceGatePos: THREE.Vector3;
+  travelSignPos: THREE.Vector3;
+  lanternLights: THREE.PointLight[];
+  palmSways: PalmSway[];
+  leafInst: THREE.InstancedMesh | null;
+  grassInst: THREE.InstancedMesh | null;
+  extShrubInst: THREE.InstancedMesh | null;
+  dustMotes: THREE.Points | null;
+  totalLeafCount: number;
+  totalGrassCount: number;
+  totalExtShrubCount: number;
+  birdsInst: THREE.InstancedMesh | null;
+  birds: SoaringBird[];
+  birdTime: number;
+  cratePileGroup: THREE.Group | null;
+  crateInstancedMesh: THREE.InstancedMesh | null;
+  matRolledMesh: THREE.Mesh | null;
+  matUnrolledGroup: THREE.Group | null;
+  matCashewsGroup: THREE.Group | null;
+  matInstancedMesh: THREE.InstancedMesh | null;
+  matInstancedMat: THREE.MeshStandardMaterial | null;
+  matProgressSprite: THREE.Sprite | null;
+  matProgressCanvas: HTMLCanvasElement | null;
+  matProgressTex: THREE.CanvasTexture | null;
+  scalePanGroup: THREE.Group | null;
+}
+
 export class OrchardScene {
   public readonly scene: THREE.Scene;
-  public readonly trees: CashewTree[] = [];
-  public readonly interactables: THREE.Object3D[] = [];
-  public readonly treeCanopyTargets: THREE.Object3D[] = [];
-  public readonly treeCanopyEntries: TreeCanopyEntry[] = [];
-  public readonly occluders: THREE.Object3D[] = [];
-  public readonly occluderEntries: OccluderEntry[] = [];
-  public readonly circleColliders: ColliderCircle[] = [];
-  public readonly boxColliders: ColliderBox[] = [];
+  public activeZone: ZoneId = 'courtyard';
+
+  private readonly courtyardData: ZoneData;
+  private readonly dongarData: ZoneData;
+  private currentZone: ZoneData;
+
   public readonly terraceBarCollider: ColliderBox = {
     minX: -1.7,
     maxX: 1.7,
@@ -66,25 +142,11 @@ export class OrchardScene {
     maxZ: -25.6
   };
 
-  public readonly workbenchPos = new THREE.Vector3(0.2, 0, 15.6);
-  public readonly cratePos = new THREE.Vector3(-4.2, 0, 15.2);
-  public readonly matPos = new THREE.Vector3(5.2, 0, 14.3);
-  public readonly scalePos = new THREE.Vector3(10.8, 0, 16.5);
-  public readonly terraceGatePos = new THREE.Vector3(0, 0, -25.8);
-
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private skyMat!: THREE.ShaderMaterial;
-  private verandahLanternLight!: THREE.PointLight;
-  private scaleLanternLight!: THREE.PointLight;
 
-  private dustMotes!: THREE.Points;
   private readonly dustTimeUniform = { value: 0 };
-  private leafInst!: THREE.InstancedMesh;
-  private grassInst!: THREE.InstancedMesh;
-  private totalLeafCount = 0;
-  private totalGrassCount = 0;
-  private palmSways: PalmSway[] = [];
   private readonly interiorBoulderSpots: THREE.Vector3[] = [];
   private seaMesh!: THREE.Mesh;
   private seaTex!: THREE.CanvasTexture;
@@ -93,19 +155,10 @@ export class OrchardScene {
   private readonly lastShadowSunDir = new THREE.Vector3();
   private prevShadowEnabled: boolean | null = null;
   private prevShadowType: THREE.ShadowMapType | null = null;
+  private currentQuality: GraphicsQuality = 'balanced';
 
-  private cratePileGroup!: THREE.Group;
-  private crateInstancedMesh!: THREE.InstancedMesh;
-  private matRolledMesh!: THREE.Mesh;
-  private matUnrolledGroup!: THREE.Group;
-  private matCashewsGroup!: THREE.Group;
-  private matInstancedMesh!: THREE.InstancedMesh;
-  private matInstancedMat!: THREE.MeshStandardMaterial;
-  private matProgressSprite!: THREE.Sprite;
-  private matProgressCanvas!: HTMLCanvasElement;
-  private matProgressTex!: THREE.CanvasTexture;
-  private scalePanGroup!: THREE.Group;
   private terraceBarPivot!: THREE.Group;
+  private courtyardTravelSignGroup!: THREE.Group;
   private tutorialMarkerGroup!: THREE.Group;
 
   private readonly scratchDummy = new THREE.Object3D();
@@ -116,6 +169,13 @@ export class OrchardScene {
   private readonly scratchHorizCol = new THREE.Color();
   private readonly scratchFogCol = new THREE.Color();
   private readonly scratchSunCol = new THREE.Color();
+  private readonly scratchSlope: GroundSlope = {
+    dhdx: 0,
+    dhdz: 0,
+    normal: new THREE.Vector3(0, 1, 0)
+  };
+  private readonly scratchUp = new THREE.Vector3(0, 1, 0);
+  private readonly scratchQuat = new THREE.Quaternion();
 
   private readonly dlMorningTop = new THREE.Color(0x58a8eb);
   private readonly dlNoonTop = new THREE.Color(0x6ab7f5);
@@ -131,16 +191,93 @@ export class OrchardScene {
   private readonly dlSunsetSun = new THREE.Color(0xff8c42);
   private readonly matWetColor = new THREE.Color(0x6d5c50);
   private readonly matDriedColor = new THREE.Color(0xcda66e);
+  private readonly matWildWetColor = new THREE.Color(0x7c3e26);
+  private readonly matWildDriedColor = new THREE.Color(0xd99e4e);
 
-  private lastCrateVisualCount = -1;
+  private lastCrateVisualSig = '';
   private lastMatVisualKey = '';
   private lastMatSpriteKey = '';
+
+  public get trees(): CashewTree[] {
+    return this.currentZone.trees;
+  }
+  public get interactables(): THREE.Object3D[] {
+    return this.currentZone.interactables;
+  }
+  public get treeCanopyTargets(): THREE.Object3D[] {
+    return this.currentZone.treeCanopyTargets;
+  }
+  public get treeCanopyEntries(): TreeCanopyEntry[] {
+    return this.currentZone.treeCanopyEntries;
+  }
+  public get occluders(): THREE.Object3D[] {
+    return this.currentZone.occluders;
+  }
+  public get occluderEntries(): OccluderEntry[] {
+    return this.currentZone.occluderEntries;
+  }
+  public get circleColliders(): ColliderCircle[] {
+    return this.currentZone.circleColliders;
+  }
+  public get boxColliders(): ColliderBox[] {
+    return this.currentZone.boxColliders;
+  }
+  public get workbenchPos(): THREE.Vector3 {
+    return this.currentZone.workbenchPos;
+  }
+  public get cratePos(): THREE.Vector3 {
+    return this.currentZone.cratePos;
+  }
+  public get matPos(): THREE.Vector3 {
+    return this.currentZone.matPos;
+  }
+  public get scalePos(): THREE.Vector3 {
+    return this.currentZone.scalePos;
+  }
+  public get terraceGatePos(): THREE.Vector3 {
+    return this.currentZone.terraceGatePos;
+  }
+  public get travelSignPos(): THREE.Vector3 {
+    return this.currentZone.travelSignPos;
+  }
 
   constructor() {
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(0xf0d5ae, 0.0085);
 
+    this.courtyardData = this.createZoneData('courtyard', {
+      bounds: { minX: -24.8, maxX: 24.8, minZ: -25.4, maxZ: 20.5 },
+      spawnPose: { x: 0, z: 11.2, yaw: 0, pitch: -0.12 },
+      shadowCenter: new THREE.Vector3(0, 0, -2),
+      shadowHalfExtent: 28,
+      workbenchPos: new THREE.Vector3(0.2, 0, 15.6),
+      cratePos: new THREE.Vector3(-4.2, 0, 15.2),
+      matPos: new THREE.Vector3(5.2, 0, 14.3),
+      scalePos: new THREE.Vector3(10.8, 0, 16.5),
+      terraceGatePos: new THREE.Vector3(0, 0, -25.8),
+      travelSignPos: new THREE.Vector3(2.5, 0, -24.9)
+    });
+
+    this.dongarData = this.createZoneData('dongar', {
+      bounds: { minX: -21.4, maxX: 21.4, minZ: -34.5, maxZ: 17.4 },
+      spawnPose: { x: 6.2, z: 15.6, yaw: 0.25, pitch: -0.06 },
+      shadowCenter: new THREE.Vector3(0, 4.5, -9),
+      shadowHalfExtent: 35,
+      workbenchPos: new THREE.Vector3(-1.1, 0, 13.7),
+      cratePos: new THREE.Vector3(-4.0, 0, 12.6),
+      matPos: new THREE.Vector3(3.0, 0, 13.0),
+      scalePos: new THREE.Vector3(7.6, 0, 14.4),
+      terraceGatePos: new THREE.Vector3(9.4, 0, 16.2),
+      travelSignPos: new THREE.Vector3(9.4, 0, 16.2)
+    });
+
+    this.scene.add(this.courtyardData.root);
+    this.scene.add(this.dongarData.root);
+
     this.setupLightingAndSky();
+
+    // Build Level 1: Homestead Courtyard
+    this.currentZone = this.courtyardData;
     this.buildTerrainAndPanorama();
     this.buildBoundaryWalls();
     this.buildVerandahAndCourtyard();
@@ -148,8 +285,140 @@ export class OrchardScene {
     this.buildTrees();
     this.buildInstancedDryLeavesAndGrass();
     this.buildDustMotes();
+
+    // Build Level 2: Dongar Hillside Slope (hidden until player travels up)
+    this.currentZone = this.dongarData;
+    this.buildDongarZone();
+
+    this.setActiveZone('courtyard');
     this.updateDaylight(0);
     this.lastShadowSunDir.copy(this.scratchSunDir);
+  }
+
+  private createZoneData(
+    id: ZoneId,
+    cfg: {
+      bounds: PlayableBounds;
+      spawnPose: { x: number; z: number; yaw: number; pitch: number };
+      shadowCenter: THREE.Vector3;
+      shadowHalfExtent: number;
+      workbenchPos: THREE.Vector3;
+      cratePos: THREE.Vector3;
+      matPos: THREE.Vector3;
+      scalePos: THREE.Vector3;
+      terraceGatePos: THREE.Vector3;
+      travelSignPos: THREE.Vector3;
+    }
+  ): ZoneData {
+    const root = new THREE.Group();
+    const cashewRoot = new THREE.Group();
+    root.add(cashewRoot);
+    return {
+      id,
+      root,
+      cashewRoot,
+      trees: [],
+      interactables: [],
+      treeCanopyTargets: [],
+      treeCanopyEntries: [],
+      occluders: [],
+      occluderEntries: [],
+      circleColliders: [],
+      boxColliders: [],
+      bounds: cfg.bounds,
+      spawnPose: cfg.spawnPose,
+      shadowCenter: cfg.shadowCenter,
+      shadowHalfExtent: cfg.shadowHalfExtent,
+      workbenchPos: cfg.workbenchPos,
+      cratePos: cfg.cratePos,
+      matPos: cfg.matPos,
+      scalePos: cfg.scalePos,
+      terraceGatePos: cfg.terraceGatePos,
+      travelSignPos: cfg.travelSignPos,
+      lanternLights: [],
+      palmSways: [],
+      leafInst: null,
+      grassInst: null,
+      extShrubInst: null,
+      dustMotes: null,
+      totalLeafCount: 0,
+      totalGrassCount: 0,
+      totalExtShrubCount: 0,
+      birdsInst: null,
+      birds: [],
+      birdTime: 0,
+      cratePileGroup: null,
+      crateInstancedMesh: null,
+      matRolledMesh: null,
+      matUnrolledGroup: null,
+      matCashewsGroup: null,
+      matInstancedMesh: null,
+      matInstancedMat: null,
+      matProgressSprite: null,
+      matProgressCanvas: null,
+      matProgressTex: null,
+      scalePanGroup: null
+    };
+  }
+
+  public getZoneCashewRoot(zone: ZoneId): THREE.Group {
+    return zone === 'dongar' ? this.dongarData.cashewRoot : this.courtyardData.cashewRoot;
+  }
+
+  public getZoneTrees(zone: ZoneId): CashewTree[] {
+    return zone === 'dongar' ? this.dongarData.trees : this.courtyardData.trees;
+  }
+
+  public getPlayableBounds(zone: ZoneId = this.activeZone): PlayableBounds {
+    return zone === 'dongar' ? this.dongarData.bounds : this.courtyardData.bounds;
+  }
+
+  public getSpawnPose(zone: ZoneId = this.activeZone): { x: number; z: number; yaw: number; pitch: number } {
+    return zone === 'dongar' ? this.dongarData.spawnPose : this.courtyardData.spawnPose;
+  }
+
+  public setActiveZone(zone: ZoneId): void {
+    this.activeZone = zone;
+    this.currentZone = zone === 'dongar' ? this.dongarData : this.courtyardData;
+    this.courtyardData.root.visible = zone === 'courtyard';
+    this.dongarData.root.visible = zone === 'dongar';
+
+    // Re-center directional shadow frustum for the active zone
+    const d = this.currentZone.shadowHalfExtent;
+    this.sunLight.target.position.copy(this.currentZone.shadowCenter);
+    this.sunLight.target.updateMatrixWorld();
+    this.sunLight.shadow.camera.left = -d;
+    this.sunLight.shadow.camera.right = d;
+    this.sunLight.shadow.camera.top = d;
+    this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.camera.far = zone === 'dongar' ? 120 : 95;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+    this.sunLight.position
+      .copy(this.currentZone.shadowCenter)
+      .addScaledVector(this.scratchSunDir, 54);
+
+    // Force immediate crate & mat sync for newly active zone
+    this.lastCrateVisualSig = '';
+    this.lastMatVisualKey = '';
+    this.lastMatSpriteKey = '';
+
+    this.applyZoneQuality(this.courtyardData);
+    this.applyZoneQuality(this.dongarData);
+    this.requestShadowUpdate();
+  }
+
+  private applyZoneQuality(z: ZoneData): void {
+    const isLow = this.currentQuality === 'low';
+    if (z.dustMotes) z.dustMotes.visible = !isLow;
+    if (z.grassInst) {
+      z.grassInst.count = isLow ? Math.ceil(z.totalGrassCount * 0.5) : z.totalGrassCount;
+    }
+    if (z.leafInst) {
+      z.leafInst.count = isLow ? Math.ceil(z.totalLeafCount * 0.5) : z.totalLeafCount;
+    }
+    if (z.extShrubInst) {
+      z.extShrubInst.count = isLow ? Math.ceil(z.totalExtShrubCount * 0.5) : z.totalExtShrubCount;
+    }
   }
 
   public setShadowUpdater(fn: () => void): void {
@@ -161,6 +430,7 @@ export class OrchardScene {
   }
 
   public applyQuality(quality: GraphicsQuality, renderer: THREE.WebGLRenderer): void {
+    this.currentQuality = quality;
     const dprCap = quality === 'high' ? 1.75 : quality === 'balanced' ? 1.35 : 1.0;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, dprCap));
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -204,27 +474,13 @@ export class OrchardScene {
     this.prevShadowEnabled = nextShadowEnabled;
     this.prevShadowType = nextShadowType;
 
-    const isLow = quality === 'low';
-    this.dustMotes.visible = !isLow;
-    if (this.grassInst) {
-      this.grassInst.count = isLow
-        ? Math.ceil(this.totalGrassCount * 0.5)
-        : this.totalGrassCount;
-    }
-    if (this.leafInst) {
-      this.leafInst.count = isLow
-        ? Math.ceil(this.totalLeafCount * 0.5)
-        : this.totalLeafCount;
-    }
+    this.applyZoneQuality(this.courtyardData);
+    this.applyZoneQuality(this.dongarData);
 
     this.requestShadowUpdate();
   }
 
-  /**
-   * Level playable orchard ground (z in [-26, 21], x in [-26, 26]) with subtle
-   * micro-undulation so cashew physics & raycasting stay rock-solid.
-   */
-  public getTerrainHeight(x: number, z: number): number {
+  public getCourtyardHeight(x: number, z: number): number {
     const flatCourtyard = THREE.MathUtils.smoothstep(z, 12.0, 6.5);
     const subtleWave =
       (Math.sin(x * 0.12) * Math.cos(z * 0.13) * 0.14 +
@@ -234,12 +490,168 @@ export class OrchardScene {
   }
 
   /**
-   * Resolves a ground placement position clear of laterite walls, tree trunks,
-   * the verandah plinth, the 4-walled house AABB, and courtyard stations.
+   * Creek centerline X across the southern Dongar valley (z in [26, 195]).
+   */
+  private getDongarCreekX(z: number): number {
+    return -14.0 + Math.sin(z * 0.042 + 0.4) * 18.0 + Math.cos(z * 0.022) * 8.0;
+  }
+
+  /**
+   * Playable Dongar hillside heightfield (preserved exact inside playable bounds).
+   */
+  private getPlayableDongarHeight(x: number, z: number): number {
+    const inClearingZ = 1 - THREE.MathUtils.smoothstep(-z, -8.5, -4.5);
+    const inClearingX = 1 - THREE.MathUtils.smoothstep(Math.abs(x), 9.5, 13.5);
+    const hillMask = 1 - inClearingZ * inClearingX;
+
+    const u = THREE.MathUtils.clamp((8.5 - z) / 42.5, 0, 1);
+    const riseBase = (Math.pow(u, 1.12) * 0.7 + THREE.MathUtils.smoothstep(u, 0, 1) * 0.3) * 11.8;
+
+    const undul =
+      (Math.sin(x * 0.14 + 0.5) * Math.cos(z * 0.11 - 0.3) * 0.52 +
+        Math.sin(x * 0.075 - z * 0.085) * 0.42) *
+      hillMask;
+
+    const gx1 = -6.5 + Math.sin(z * 0.085) * 1.6;
+    const gx2 = 6.2 + Math.cos(z * 0.075) * 1.6;
+    const d1 = x - gx1;
+    const d2 = x - gx2;
+    const gullyMask =
+      THREE.MathUtils.smoothstep(-z, -6.5, 1.5) *
+      (1 - THREE.MathUtils.smoothstep(-z, 31.0, 36.0));
+    const gully =
+      (0.62 * Math.exp(-(d1 * d1) / (2 * 2.15 * 2.15)) +
+        0.58 * Math.exp(-(d2 * d2) / (2 * 2.15 * 2.15))) *
+      gullyMask;
+
+    const flankS =
+      THREE.MathUtils.smoothstep(Math.abs(x), 12.5, 25.0) *
+      THREE.MathUtils.smoothstep(z, 6.0, 16.0) *
+      (1 - THREE.MathUtils.smoothstep(z, 17.5, 25.0) * 0.85);
+
+    return Math.max(-0.5, riseBase + undul - gully + flankS * 2.2);
+  }
+
+  /**
+   * Unified seamless Dongar world heightfield:
+   * - Inside playable bounds (x in [-21.5, 21.5], z in [-34.5, 18.0]): exact playable slope height
+   * - Outside playable bounds: smooth 14m transition band into:
+   *   - South / Southwest: gentle downward slope into a broad sunlit Konkan valley + winding creek
+   *   - East, West & Far North: stepped Sahyadri laterite tablelands (sada plateaus)
+   */
+  public getDongarWorldHeight(x: number, z: number): number {
+    const playableY = this.getPlayableDongarHeight(x, z);
+
+    const dxOut = x < -21.5 ? -21.5 - x : x > 21.5 ? x - 21.5 : 0;
+    const dzNorth = z < -34.5 ? -34.5 - z : 0;
+    const dzSouth = z > 18.0 ? z - 18.0 : 0;
+    const outDist = Math.hypot(dxOut, Math.max(dzNorth, dzSouth));
+
+    if (outDist <= 0.0001) {
+      return playableY;
+    }
+
+    // Wide 14m smoothstep transition band — zero step walls or pinched V-creases
+    const extBlend = THREE.MathUtils.smoothstep(outDist, 0.0, 14.0);
+
+    // Gentle southern & southwestern valley drop behind the kopi clearing & signpost
+    const southValleyMask = THREE.MathUtils.smoothstep(z, 14.0, 62.0);
+    const farSouthRidges = THREE.MathUtils.smoothstep(z, 118.0, 215.0) * 30.0;
+
+    // Stepped Sahyadri laterite tableland (sada) shaping on East, West, and Far North
+    const ridgeDist = Math.hypot(dxOut, dzNorth);
+    const ridgeRamp = THREE.MathUtils.smoothstep(ridgeDist, 6.0, 52.0);
+    const farMountainRamp = THREE.MathUtils.smoothstep(outDist, 55.0, 185.0) * 24.0;
+
+    const macroWave =
+      Math.sin(x * 0.024 + 0.7) * Math.cos(z * 0.022 - 0.4) * 5.8 +
+      Math.sin((x * 0.65 - z * 0.72) * 0.036) * 4.2 +
+      Math.cos(x * 0.068 + z * 0.058) * 1.6;
+
+    const rawPlateau = 13.0 * ridgeRamp + farMountainRamp + macroWave * (0.35 + ridgeRamp * 0.65);
+    // Soft stepped sada plateau terracing (gentle flat-ish crowns + sloped flanks)
+    const stepSize = 6.5;
+    const stepFloor = Math.floor(rawPlateau / stepSize) * stepSize;
+    const stepFrac = (rawPlateau - stepFloor) / stepSize;
+    const sadaHeight =
+      Math.max(0, stepFloor + THREE.MathUtils.smoothstep(stepFrac, 0.18, 0.82) * stepSize);
+
+    // Valley floor contour (-12m..-19m) with gentle rolling fields + far southern horizon hills
+    const valleyUndul =
+      Math.sin(x * 0.032 + 0.5) * Math.cos(z * 0.028 - 0.3) * 2.4 +
+      Math.sin(x * 0.065 - z * 0.05) * 1.1;
+    // Slight eastern/western framing hills even in the mid-south so the valley feels cradled
+    const sideValleyWall = THREE.MathUtils.smoothstep(Math.abs(x), 42.0, 125.0) * 18.0;
+    const valleyTarget = -14.5 + valleyUndul + sideValleyWall + farSouthRidges;
+
+    // Smoothly blend between flanking sada plateaus and the open southern valley
+    const baseExt = THREE.MathUtils.lerp(
+      playableY + sadaHeight * 0.92,
+      valleyTarget,
+      southValleyMask
+    );
+
+    // Subtle winding creek bed carved along the lower valley floor
+    const creekDist = Math.abs(x - this.getDongarCreekX(z));
+    const creekMask =
+      THREE.MathUtils.smoothstep(z, 34.0, 54.0) * (1 - THREE.MathUtils.smoothstep(z, 155.0, 195.0));
+    const creekCarve = 2.6 * Math.exp(-(creekDist * creekDist) / (2 * 6.5 * 6.5)) * creekMask;
+
+    return THREE.MathUtils.lerp(playableY, baseExt - creekCarve, extBlend);
+  }
+
+  public getDongarHeight(x: number, z: number): number {
+    return this.getDongarWorldHeight(x, z);
+  }
+
+  public getGroundHeight(x: number, z: number): number {
+    return this.activeZone === 'dongar'
+      ? this.getDongarHeight(x, z)
+      : this.getCourtyardHeight(x, z);
+  }
+
+  public getTerrainHeight(x: number, z: number): number {
+    return this.getGroundHeight(x, z);
+  }
+
+  public getGroundSlope(x: number, z: number, out?: GroundSlope): GroundSlope {
+    const target = out ?? this.scratchSlope;
+    if (this.activeZone === 'courtyard') {
+      target.dhdx = 0;
+      target.dhdz = 0;
+      target.normal.set(0, 1, 0);
+      return target;
+    }
+    return this.getDongarSlope(x, z, target);
+  }
+
+  public getDongarSlope(x: number, z: number, out?: GroundSlope): GroundSlope {
+    const target = out ?? this.scratchSlope;
+    const eps = 0.25;
+    const hL = this.getDongarHeight(x - eps, z);
+    const hR = this.getDongarHeight(x + eps, z);
+    const hD = this.getDongarHeight(x, z - eps);
+    const hU = this.getDongarHeight(x, z + eps);
+    const dhdx = (hR - hL) / (2 * eps);
+    const dhdz = (hU - hD) / (2 * eps);
+    target.dhdx = dhdx;
+    target.dhdz = dhdz;
+    target.normal.set(-dhdx, 1, -dhdz).normalize();
+    return target;
+  }
+
+  /**
+   * Resolves a ground placement position clear of boundaries, tree trunks,
+   * structures, and stations in the active zone.
    */
   public resolveClearGroundPosition(nx: number, nz: number, radius: number): THREE.Vector3 {
-    let x = THREE.MathUtils.clamp(nx, -25.1 + radius, 25.1 - radius);
-    let z = THREE.MathUtils.clamp(nz, -25.9 + radius, 20.7 - radius);
+    const b = this.currentZone.bounds;
+    const minX = b.minX + radius;
+    const maxX = b.maxX - radius;
+    const minZ = b.minZ + radius;
+    const maxZ = b.maxZ - radius;
+    let x = THREE.MathUtils.clamp(nx, minX, maxX);
+    let z = THREE.MathUtils.clamp(nz, minZ, maxZ);
 
     for (let pass = 0; pass < 2; pass++) {
       for (const c of this.circleColliders) {
@@ -259,9 +671,9 @@ export class OrchardScene {
         }
       }
 
-      for (const b of this.boxColliders) {
-        const closestX = THREE.MathUtils.clamp(x, b.minX, b.maxX);
-        const closestZ = THREE.MathUtils.clamp(z, b.minZ, b.maxZ);
+      for (const box of this.boxColliders) {
+        const closestX = THREE.MathUtils.clamp(x, box.minX, box.maxX);
+        const closestZ = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
         const dx = x - closestX;
         const dz = z - closestZ;
         const dSq = dx * dx + dz * dz;
@@ -272,26 +684,25 @@ export class OrchardScene {
             x += dx * push;
             z += dz * push;
           } else {
-            // Inside box AABB: push toward nearest exterior edge (prefer north/orchard side)
-            const distTop = Math.abs(z - b.minZ);
-            const distLeft = Math.abs(x - b.minX);
-            const distRight = Math.abs(b.maxX - x);
+            const distTop = Math.abs(z - box.minZ);
+            const distLeft = Math.abs(x - box.minX);
+            const distRight = Math.abs(box.maxX - x);
             if (distTop <= distLeft && distTop <= distRight) {
-              z = b.minZ - radius;
+              z = box.minZ - radius;
             } else if (distLeft <= distRight) {
-              x = b.minX - radius;
+              x = box.minX - radius;
             } else {
-              x = b.maxX + radius;
+              x = box.maxX + radius;
             }
           }
         }
       }
 
-      x = THREE.MathUtils.clamp(x, -25.1 + radius, 25.1 - radius);
-      z = THREE.MathUtils.clamp(z, -25.9 + radius, 20.7 - radius);
+      x = THREE.MathUtils.clamp(x, minX, maxX);
+      z = THREE.MathUtils.clamp(z, minZ, maxZ);
     }
 
-    return new THREE.Vector3(x, this.getTerrainHeight(x, z), z);
+    return new THREE.Vector3(x, this.getGroundHeight(x, z), z);
   }
 
   /**
@@ -399,6 +810,7 @@ export class OrchardScene {
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.bias = -0.0005;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
   }
 
   private createLateriteTexture(): THREE.CanvasTexture {
@@ -788,7 +1200,7 @@ export class OrchardScene {
     });
     const ground = new THREE.Mesh(orchardGeo, orchardMat);
     ground.receiveShadow = true;
-    this.scene.add(ground);
+    this.currentZone.root.add(ground);
 
     // Courtyard pad in front of verandah
     const court = new THREE.Mesh(
@@ -797,7 +1209,7 @@ export class OrchardScene {
     );
     court.position.set(2.5, 0.01, 16.5);
     court.receiveShadow = true;
-    this.scene.add(court);
+    this.currentZone.root.add(court);
 
     // 2. Single Continuous 360-Degree Exterior Konkan Terrain (480m x 480m, 140x140 segments)
     const extGeo = new THREE.PlaneGeometry(480, 480, 140, 140);
@@ -877,7 +1289,7 @@ export class OrchardScene {
       })
     );
     extMesh.receiveShadow = false;
-    this.scene.add(extMesh);
+    this.currentZone.root.add(extMesh);
 
     // 3. Shimmering Arabian Sea Water Plane (y = -3.8m) + Shoreline Foam Band
     this.seaTex = this.createSeaTexture();
@@ -891,7 +1303,7 @@ export class OrchardScene {
     });
     this.seaMesh = new THREE.Mesh(seaGeo, seaMat);
     this.seaMesh.position.set(0, -3.8, -145);
-    this.scene.add(this.seaMesh);
+    this.currentZone.root.add(this.seaMesh);
 
     const foamGeo = new THREE.PlaneGeometry(320, 140);
     foamGeo.rotateX(-Math.PI / 2);
@@ -903,7 +1315,7 @@ export class OrchardScene {
     });
     const foamPlane = new THREE.Mesh(foamGeo, foamMat);
     foamPlane.position.set(0, -3.76, -98);
-    this.scene.add(foamPlane);
+    this.currentZone.root.add(foamPlane);
 
     // 4. Grounded Exterior Trees, Smooth Curved Coconut Palms & Village Touches
     this.buildGroundedExteriorTreesAndPalms();
@@ -1099,8 +1511,8 @@ export class OrchardScene {
       if (crownGeo) {
         crown.add(new THREE.Mesh(crownGeo, crownMat));
       }
-      this.palmSways.push({ crown, phase: seed * 1.1, speed: 0.85 + (seed % 3) * 0.18 });
-      this.scene.add(crown);
+      this.currentZone.palmSways.push({ crown, phase: seed * 1.1, speed: 0.85 + (seed % 3) * 0.18 });
+      this.currentZone.root.add(crown);
     };
 
     const palmPlacements: [number, number][] = [
@@ -1116,7 +1528,7 @@ export class OrchardScene {
 
     const mergedTrunks = this.mergeBakedGeometries(palmTrunkGeos);
     if (mergedTrunks) {
-      this.scene.add(new THREE.Mesh(mergedTrunks, palmTrunkMat));
+      this.currentZone.root.add(new THREE.Mesh(mergedTrunks, palmTrunkMat));
     }
 
     // Batch up to 64 exterior full trees into 4 InstancedMeshes (1 trunk + 3 canopy colors)
@@ -1168,7 +1580,7 @@ export class OrchardScene {
       const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, extTrunkMatrices.length);
       extTrunkMatrices.forEach((m, idx) => trunkInst.setMatrixAt(idx, m));
       trunkInst.instanceMatrix.needsUpdate = true;
-      this.scene.add(trunkInst);
+      this.currentZone.root.add(trunkInst);
     }
 
     const puffUnitGeo = new THREE.DodecahedronGeometry(1.0, 0);
@@ -1177,7 +1589,7 @@ export class OrchardScene {
       const inst = new THREE.InstancedMesh(puffUnitGeo, canopyMats[matIdx], matrices.length);
       matrices.forEach((m, idx) => inst.setMatrixAt(idx, m));
       inst.instanceMatrix.needsUpdate = true;
-      this.scene.add(inst);
+      this.currentZone.root.add(inst);
     });
   }
 
@@ -1212,7 +1624,7 @@ export class OrchardScene {
     if (mergedPath) {
       const pathMesh = new THREE.Mesh(mergedPath, soilPathMat);
       pathMesh.receiveShadow = false;
-      this.scene.add(pathMesh);
+      this.currentZone.root.add(pathMesh);
     }
 
     // 2. Small distant Konkan village houses (ghars) merged by material (outside shadow frustum)
@@ -1274,7 +1686,7 @@ export class OrchardScene {
 
     const addStaticMerged = (geos: THREE.BufferGeometry[], mat: THREE.Material) => {
       const mGeo = this.mergeBakedGeometries(geos);
-      if (mGeo) this.scene.add(new THREE.Mesh(mGeo, mat));
+      if (mGeo) this.currentZone.root.add(new THREE.Mesh(mGeo, mat));
     };
     addStaticMerged(vPlinthGeos, plinthMat);
     addStaticMerged(vBodyGeos, creamMat);
@@ -1340,12 +1752,12 @@ export class OrchardScene {
     const mergedRocks = this.mergeBakedGeometries(rockGeos);
     if (mergedRocks) {
       const rocks = new THREE.Mesh(mergedRocks, rockMat);
-      this.scene.add(rocks);
+      this.currentZone.root.add(rocks);
     }
     const mergedShrubA = this.mergeBakedGeometries(shrubAGeos);
-    if (mergedShrubA) this.scene.add(new THREE.Mesh(mergedShrubA, shrubMatA));
+    if (mergedShrubA) this.currentZone.root.add(new THREE.Mesh(mergedShrubA, shrubMatA));
     const mergedShrubB = this.mergeBakedGeometries(shrubBGeos);
-    if (mergedShrubB) this.scene.add(new THREE.Mesh(mergedShrubB, shrubMatB));
+    if (mergedShrubB) this.currentZone.root.add(new THREE.Mesh(mergedShrubB, shrubMatB));
   }
 
   private buildBoundaryWalls(): void {
@@ -1437,21 +1849,21 @@ export class OrchardScene {
       const m = new THREE.Mesh(mergedBase, wallMat);
       m.castShadow = true;
       m.receiveShadow = true;
-      this.scene.add(m);
+      this.currentZone.root.add(m);
     }
     const mergedBlockA = this.mergeBakedGeometries(blockAGeos);
     if (mergedBlockA) {
       const m = new THREE.Mesh(mergedBlockA, blockMatA);
       m.castShadow = true;
       m.receiveShadow = true;
-      this.scene.add(m);
+      this.currentZone.root.add(m);
     }
     const mergedBlockB = this.mergeBakedGeometries(blockBGeos);
     if (mergedBlockB) {
       const m = new THREE.Mesh(mergedBlockB, blockMatB);
       m.castShadow = true;
       m.receiveShadow = true;
-      this.scene.add(m);
+      this.currentZone.root.add(m);
     }
   }
 
@@ -1542,7 +1954,59 @@ export class OrchardScene {
     gate.add(this.terraceBarPivot);
     this.interactables.push(rail1, rail2);
 
-    this.scene.add(gate);
+    this.currentZone.root.add(gate);
+
+    // Village Trail Signpost at North Gate (visible once Dongar Slope is unlocked)
+    this.courtyardTravelSignGroup = this.createTrailSignpost(
+      'Dongar Slope Trail ↑',
+      'travel_dongar',
+      -0.38
+    );
+    this.courtyardTravelSignGroup.position.copy(this.currentZone.travelSignPos);
+    this.courtyardTravelSignGroup.visible = false;
+    this.currentZone.root.add(this.courtyardTravelSignGroup);
+    this.circleColliders.push({
+      x: this.currentZone.travelSignPos.x,
+      z: this.currentZone.travelSignPos.z,
+      radius: 0.32
+    });
+  }
+
+  private createTrailSignpost(
+    label: string,
+    interactType: InteractableType,
+    yaw: number
+  ): THREE.Group {
+    const group = new THREE.Group();
+    group.rotation.y = yaw;
+
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.85 });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.85, 8), postMat);
+    post.position.y = 0.92;
+    post.castShadow = true;
+    post.receiveShadow = true;
+    post.userData.interactable = interactType;
+    group.add(post);
+
+    const signMat = new THREE.MeshStandardMaterial({
+      map: this.createSignboardTexture(label),
+      roughness: 0.78
+    });
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.44, 0.08), signMat);
+    plank.position.set(0, 1.56, 0);
+    plank.castShadow = true;
+    plank.userData.interactable = interactType;
+    group.add(plank);
+
+    const pointer = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.34, 4), postMat);
+    pointer.rotation.z = -Math.PI / 2;
+    pointer.rotation.x = Math.PI / 4;
+    pointer.position.set(0.88, 1.56, 0);
+    pointer.userData.interactable = interactType;
+    group.add(pointer);
+
+    this.interactables.push(post, plank, pointer);
+    return group;
   }
 
   private buildVerandahAndCourtyard(): void {
@@ -1773,7 +2237,7 @@ export class OrchardScene {
     addHouseMerged(houseShutterGeos, shutterMat, false, false);
     addHouseMerged(houseRoofGeos, tileMat, true, true);
 
-    this.scene.add(houseGroup);
+    this.currentZone.root.add(houseGroup);
     // Solid AABB collision covering all 4 walls and verandah plinth
     this.boxColliders.push({ minX: -8.9, maxX: 4.5, minZ: 16.3, maxZ: 25.6 });
     // Tight collider for the firewood stack tucked against the west side wall
@@ -1785,167 +2249,19 @@ export class OrchardScene {
     this.buildInteriorLateriteBoulders();
 
     // 1. Harvest Drop-Off Crate with physical growing mound
-    const crateGroup = new THREE.Group();
-    crateGroup.position.copy(this.cratePos);
-    const crateBox = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.72, 1.05), woodMat);
-    crateBox.position.y = 0.36;
-    crateBox.castShadow = true;
-    crateBox.receiveShadow = true;
-    crateBox.userData.interactable = 'crate' satisfies InteractableType;
-    crateGroup.add(crateBox);
-
     const rimMat = new THREE.MeshStandardMaterial({ color: 0x734a2b, roughness: 0.78 });
-    const innerDark = new THREE.Mesh(
-      new THREE.BoxGeometry(1.12, 0.04, 0.88),
-      new THREE.MeshStandardMaterial({ color: 0x2c1b10, roughness: 0.95 })
-    );
-    innerDark.position.y = 0.71;
-    innerDark.userData.interactable = 'crate' satisfies InteractableType;
-    crateGroup.add(innerDark);
-
-    const rim = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.08, 1.11), rimMat);
-    rim.position.y = 0.72;
-    rim.userData.interactable = 'crate' satisfies InteractableType;
-    crateGroup.add(rim);
-
-    this.cratePileGroup = new THREE.Group();
-    this.cratePileGroup.position.y = 0.72;
-    crateGroup.add(this.cratePileGroup);
-
-    const crateCashewGeo = new THREE.SphereGeometry(0.088, 6, 5);
-    const crateCashewMat = new THREE.MeshStandardMaterial({ roughness: 0.48 });
-    this.crateInstancedMesh = new THREE.InstancedMesh(crateCashewGeo, crateCashewMat, 54);
-    const crateYellow = new THREE.Color(0xf2b705);
-    const crateRed = new THREE.Color(0xd94826);
-    for (let i = 0; i < 54; i++) {
-      this.crateInstancedMesh.setColorAt(i, i % 2 === 0 ? crateYellow : crateRed);
-    }
-    if (this.crateInstancedMesh.instanceColor) {
-      this.crateInstancedMesh.instanceColor.needsUpdate = true;
-    }
-    this.crateInstancedMesh.count = 0;
-    this.crateInstancedMesh.frustumCulled = false;
-    this.cratePileGroup.add(this.crateInstancedMesh);
-
-    this.scene.add(crateGroup);
-    this.interactables.push(crateBox, innerDark, rim);
+    const crateGroup = this.createCrateStation(this.currentZone, woodMat, rimMat);
+    this.currentZone.root.add(crateGroup);
     this.boxColliders.push({ minX: -4.95, maxX: -3.45, minZ: 14.6, maxZ: 15.8 });
 
     // 2. Workbench / Shop Table + Lantern PointLight
-    const benchGroup = new THREE.Group();
-    benchGroup.position.copy(this.workbenchPos);
-    const benchTop = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 1.05), rimMat);
-    benchTop.position.y = 0.92;
-    benchTop.castShadow = true;
-    benchTop.receiveShadow = true;
-    benchTop.userData.interactable = 'shop' satisfies InteractableType;
-    benchGroup.add(benchTop);
-
-    for (const lx of [-0.9, 0.9]) {
-      for (const lz of [-0.42, 0.42]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, 0.12), woodMat);
-        leg.position.set(lx, 0.45, lz);
-        leg.castShadow = true;
-        leg.userData.interactable = 'shop' satisfies InteractableType;
-        benchGroup.add(leg);
-        this.interactables.push(leg);
-      }
-    }
-
-    const samplePole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.03, 1.35, 8),
-      new THREE.MeshStandardMaterial({ color: 0xc2a253, roughness: 0.65 })
-    );
-    samplePole.rotation.z = Math.PI / 2;
-    samplePole.rotation.y = 0.22;
-    samplePole.position.set(-0.2, 1.01, 0.05);
-    samplePole.userData.interactable = 'shop' satisfies InteractableType;
-    benchGroup.add(samplePole);
-
-    const lantern = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.13, 0.28, 8),
-      new THREE.MeshStandardMaterial({
-        color: 0xe6a62e,
-        emissive: 0xff9d2e,
-        emissiveIntensity: 0.55,
-        roughness: 0.35
-      })
-    );
-    lantern.position.set(0.68, 1.12, -0.15);
-    lantern.userData.interactable = 'shop' satisfies InteractableType;
-    benchGroup.add(lantern);
-
-    this.verandahLanternLight = new THREE.PointLight(0xff9f40, 0, 12, 1.7);
-    this.verandahLanternLight.position.set(0.68, 1.4, -0.15);
-    benchGroup.add(this.verandahLanternLight);
-
-    this.scene.add(benchGroup);
-    this.interactables.push(benchTop, samplePole, lantern);
+    const benchGroup = this.createWorkbenchStation(this.currentZone, woodMat, rimMat);
+    this.currentZone.root.add(benchGroup);
     this.boxColliders.push({ minX: -0.9, maxX: 1.3, minZ: 15.0, maxZ: 16.2 });
 
     // 3. Sun-Drying Courtyard Mat (Angan) + World-Space Progress Sprite
-    const matGroup = new THREE.Group();
-    matGroup.position.copy(this.matPos);
-
-    const anganBorder = new THREE.Mesh(
-      new THREE.BoxGeometry(3.4, 0.04, 2.5),
-      new THREE.MeshStandardMaterial({ color: 0x7b3b27, roughness: 0.94 })
-    );
-    anganBorder.position.y = 0.02;
-    anganBorder.receiveShadow = true;
-    anganBorder.userData.interactable = 'mat' satisfies InteractableType;
-    matGroup.add(anganBorder);
-
-    this.matRolledMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.16, 2.2, 12),
-      new THREE.MeshStandardMaterial({ color: 0xb58b4f, roughness: 0.85 })
-    );
-    this.matRolledMesh.rotation.x = Math.PI / 2;
-    this.matRolledMesh.position.set(1.2, 0.18, 0);
-    this.matRolledMesh.castShadow = true;
-    this.matRolledMesh.userData.interactable = 'mat' satisfies InteractableType;
-    matGroup.add(this.matRolledMesh);
-
-    this.matUnrolledGroup = new THREE.Group();
-    const wovenMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(3.15, 0.035, 2.25),
-      new THREE.MeshStandardMaterial({ map: this.createWovenMatTexture(), roughness: 0.88 })
-    );
-    wovenMesh.position.y = 0.05;
-    wovenMesh.receiveShadow = true;
-    wovenMesh.userData.interactable = 'mat' satisfies InteractableType;
-    this.matUnrolledGroup.add(wovenMesh);
-
-    this.matCashewsGroup = new THREE.Group();
-    this.matCashewsGroup.position.y = 0.08;
-    this.matUnrolledGroup.add(this.matCashewsGroup);
-
-    const matCashewGeo = new THREE.SphereGeometry(0.082, 6, 5);
-    this.matInstancedMat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.03 });
-    this.matInstancedMesh = new THREE.InstancedMesh(matCashewGeo, this.matInstancedMat, 48);
-    this.matInstancedMesh.count = 0;
-    this.matInstancedMesh.frustumCulled = false;
-    this.matCashewsGroup.add(this.matInstancedMesh);
-
-    // Floating world-space drying progress sprite
-    this.matProgressCanvas = document.createElement('canvas');
-    this.matProgressCanvas.width = 256;
-    this.matProgressCanvas.height = 72;
-    this.matProgressTex = new THREE.CanvasTexture(this.matProgressCanvas);
-    this.matProgressTex.colorSpace = THREE.SRGBColorSpace;
-    this.matProgressSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: this.matProgressTex, transparent: true, depthWrite: false })
-    );
-    this.matProgressSprite.position.set(0, 1.05, 0);
-    this.matProgressSprite.scale.set(1.6, 0.45, 1);
-    this.matProgressSprite.visible = false;
-    this.matUnrolledGroup.add(this.matProgressSprite);
-
-    this.matUnrolledGroup.visible = false;
-    matGroup.add(this.matUnrolledGroup);
-
-    this.scene.add(matGroup);
-    this.interactables.push(anganBorder, this.matRolledMesh, wovenMesh);
+    const matGroup = this.createDryingMatStation(this.currentZone);
+    this.currentZone.root.add(matGroup);
 
     // 4. Gate & Hanging Weighing Scale (Kanta) + Sunset Lantern
     const gateGroup = new THREE.Group();
@@ -1982,9 +2298,10 @@ export class OrchardScene {
     gateGroup.add(archSign);
     this.interactables.push(archSign);
 
-    this.scaleLanternLight = new THREE.PointLight(0xff9f40, 0, 12, 1.7);
-    this.scaleLanternLight.position.set(0, 2.3, -0.35);
-    gateGroup.add(this.scaleLanternLight);
+    const scaleLanternLight = new THREE.PointLight(0xff9f40, 0, 12, 1.7);
+    scaleLanternLight.position.set(0, 2.3, -0.35);
+    gateGroup.add(scaleLanternLight);
+    this.currentZone.lanternLights.push(scaleLanternLight);
 
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x3b3835, metalness: 0.65, roughness: 0.4 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xdca83b, metalness: 0.7, roughness: 0.32 });
@@ -1999,25 +2316,12 @@ export class OrchardScene {
     beam.userData.interactable = 'scale' satisfies InteractableType;
     gateGroup.add(beam);
 
-    this.scalePanGroup = new THREE.Group();
-    this.scalePanGroup.position.set(0, 1.82, 0);
-    for (const sx of [-0.46, 0.46]) {
-      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.55, 6), ironMat);
-      chain.position.set(sx, -0.28, 0);
-      chain.userData.interactable = 'scale' satisfies InteractableType;
-      this.scalePanGroup.add(chain);
-      this.interactables.push(chain);
+    const scalePanGroup = this.createScalePanAssembly(ironMat, brassMat, 'scale');
+    scalePanGroup.position.set(0, 1.82, 0);
+    gateGroup.add(scalePanGroup);
+    this.currentZone.scalePanGroup = scalePanGroup;
 
-      const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.17, 0.07, 12), brassMat);
-      pan.position.set(sx, -0.56, 0);
-      pan.castShadow = true;
-      pan.userData.interactable = 'scale' satisfies InteractableType;
-      this.scalePanGroup.add(pan);
-      this.interactables.push(pan);
-    }
-    gateGroup.add(this.scalePanGroup);
-
-    this.scene.add(gateGroup);
+    this.currentZone.root.add(gateGroup);
     this.interactables.push(leftPost, rightPost, lintel, hookRod, beam);
     this.circleColliders.push(
       { x: this.scalePos.x - 1.35, z: this.scalePos.z, radius: 0.5 },
@@ -2041,7 +2345,211 @@ export class OrchardScene {
     this.tutorialMarkerGroup.add(markerDiamond);
 
     this.tutorialMarkerGroup.visible = false;
-    this.scene.add(this.tutorialMarkerGroup);
+    this.currentZone.root.add(this.tutorialMarkerGroup);
+  }
+
+  private createCrateStation(
+    zone: ZoneData,
+    woodMat: THREE.Material,
+    rimMat: THREE.Material
+  ): THREE.Group {
+    const crateGroup = new THREE.Group();
+    crateGroup.position.copy(zone.cratePos);
+
+    const crateBox = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.72, 1.05), woodMat);
+    crateBox.position.y = 0.36;
+    crateBox.castShadow = true;
+    crateBox.receiveShadow = true;
+    crateBox.userData.interactable = 'crate' satisfies InteractableType;
+    crateGroup.add(crateBox);
+
+    const innerDark = new THREE.Mesh(
+      new THREE.BoxGeometry(1.12, 0.04, 0.88),
+      new THREE.MeshStandardMaterial({ color: 0x2c1b10, roughness: 0.95 })
+    );
+    innerDark.position.y = 0.71;
+    innerDark.userData.interactable = 'crate' satisfies InteractableType;
+    crateGroup.add(innerDark);
+
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.08, 1.11), rimMat);
+    rim.position.y = 0.72;
+    rim.userData.interactable = 'crate' satisfies InteractableType;
+    crateGroup.add(rim);
+
+    const cratePileGroup = new THREE.Group();
+    cratePileGroup.position.y = 0.72;
+    crateGroup.add(cratePileGroup);
+
+    const crateCashewGeo = new THREE.SphereGeometry(0.088, 6, 5);
+    const crateCashewMat = new THREE.MeshStandardMaterial({ roughness: 0.48 });
+    const crateInst = new THREE.InstancedMesh(crateCashewGeo, crateCashewMat, 54);
+    const crateYellow = new THREE.Color(0xf2b705);
+    const crateRed = new THREE.Color(0xd94826);
+    for (let i = 0; i < 54; i++) {
+      crateInst.setColorAt(i, i % 2 === 0 ? crateYellow : crateRed);
+    }
+    if (crateInst.instanceColor) crateInst.instanceColor.needsUpdate = true;
+    crateInst.count = 0;
+    crateInst.frustumCulled = false;
+    cratePileGroup.add(crateInst);
+
+    zone.cratePileGroup = cratePileGroup;
+    zone.crateInstancedMesh = crateInst;
+    zone.interactables.push(crateBox, innerDark, rim);
+    return crateGroup;
+  }
+
+  private createWorkbenchStation(
+    zone: ZoneData,
+    woodMat: THREE.Material,
+    rimMat: THREE.Material
+  ): THREE.Group {
+    const benchGroup = new THREE.Group();
+    benchGroup.position.copy(zone.workbenchPos);
+    const benchTop = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 1.05), rimMat);
+    benchTop.position.y = 0.92;
+    benchTop.castShadow = true;
+    benchTop.receiveShadow = true;
+    benchTop.userData.interactable = 'shop' satisfies InteractableType;
+    benchGroup.add(benchTop);
+
+    for (const lx of [-0.9, 0.9]) {
+      for (const lz of [-0.42, 0.42]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, 0.12), woodMat);
+        leg.position.set(lx, 0.45, lz);
+        leg.castShadow = true;
+        leg.userData.interactable = 'shop' satisfies InteractableType;
+        benchGroup.add(leg);
+        zone.interactables.push(leg);
+      }
+    }
+
+    const samplePole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.03, 1.35, 8),
+      new THREE.MeshStandardMaterial({ color: 0xc2a253, roughness: 0.65 })
+    );
+    samplePole.rotation.z = Math.PI / 2;
+    samplePole.rotation.y = 0.22;
+    samplePole.position.set(-0.2, 1.01, 0.05);
+    samplePole.userData.interactable = 'shop' satisfies InteractableType;
+    benchGroup.add(samplePole);
+
+    const lantern = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.13, 0.28, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xe6a62e,
+        emissive: 0xff9d2e,
+        emissiveIntensity: 0.55,
+        roughness: 0.35
+      })
+    );
+    lantern.position.set(0.68, 1.12, -0.15);
+    lantern.userData.interactable = 'shop' satisfies InteractableType;
+    benchGroup.add(lantern);
+
+    const lanternLight = new THREE.PointLight(0xff9f40, 0, 12, 1.7);
+    lanternLight.position.set(0.68, 1.4, -0.15);
+    benchGroup.add(lanternLight);
+    zone.lanternLights.push(lanternLight);
+
+    zone.interactables.push(benchTop, samplePole, lantern);
+    return benchGroup;
+  }
+
+  private createDryingMatStation(zone: ZoneData): THREE.Group {
+    const matGroup = new THREE.Group();
+    matGroup.position.copy(zone.matPos);
+
+    const anganBorder = new THREE.Mesh(
+      new THREE.BoxGeometry(3.4, 0.04, 2.5),
+      new THREE.MeshStandardMaterial({ color: 0x7b3b27, roughness: 0.94 })
+    );
+    anganBorder.position.y = 0.02;
+    anganBorder.receiveShadow = true;
+    anganBorder.userData.interactable = 'mat' satisfies InteractableType;
+    matGroup.add(anganBorder);
+
+    const matRolledMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.16, 2.2, 12),
+      new THREE.MeshStandardMaterial({ color: 0xb58b4f, roughness: 0.85 })
+    );
+    matRolledMesh.rotation.x = Math.PI / 2;
+    matRolledMesh.position.set(1.2, 0.18, 0);
+    matRolledMesh.castShadow = true;
+    matRolledMesh.userData.interactable = 'mat' satisfies InteractableType;
+    matGroup.add(matRolledMesh);
+
+    const matUnrolledGroup = new THREE.Group();
+    const wovenMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(3.15, 0.035, 2.25),
+      new THREE.MeshStandardMaterial({ map: this.createWovenMatTexture(), roughness: 0.88 })
+    );
+    wovenMesh.position.y = 0.05;
+    wovenMesh.receiveShadow = true;
+    wovenMesh.userData.interactable = 'mat' satisfies InteractableType;
+    matUnrolledGroup.add(wovenMesh);
+
+    const matCashewsGroup = new THREE.Group();
+    matCashewsGroup.position.y = 0.08;
+    matUnrolledGroup.add(matCashewsGroup);
+
+    const matCashewGeo = new THREE.SphereGeometry(0.082, 6, 5);
+    const matInstancedMat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.03 });
+    const matInstancedMesh = new THREE.InstancedMesh(matCashewGeo, matInstancedMat, 48);
+    matInstancedMesh.count = 0;
+    matInstancedMesh.frustumCulled = false;
+    matCashewsGroup.add(matInstancedMesh);
+
+    const matProgressCanvas = document.createElement('canvas');
+    matProgressCanvas.width = 256;
+    matProgressCanvas.height = 72;
+    const matProgressTex = new THREE.CanvasTexture(matProgressCanvas);
+    matProgressTex.colorSpace = THREE.SRGBColorSpace;
+    const matProgressSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: matProgressTex, transparent: true, depthWrite: false })
+    );
+    matProgressSprite.position.set(0, 1.05, 0);
+    matProgressSprite.scale.set(1.6, 0.45, 1);
+    matProgressSprite.visible = false;
+    matUnrolledGroup.add(matProgressSprite);
+
+    matUnrolledGroup.visible = false;
+    matGroup.add(matUnrolledGroup);
+
+    zone.matRolledMesh = matRolledMesh;
+    zone.matUnrolledGroup = matUnrolledGroup;
+    zone.matCashewsGroup = matCashewsGroup;
+    zone.matInstancedMesh = matInstancedMesh;
+    zone.matInstancedMat = matInstancedMat;
+    zone.matProgressSprite = matProgressSprite;
+    zone.matProgressCanvas = matProgressCanvas;
+    zone.matProgressTex = matProgressTex;
+    zone.interactables.push(anganBorder, matRolledMesh, wovenMesh);
+
+    return matGroup;
+  }
+
+  private createScalePanAssembly(
+    ironMat: THREE.Material,
+    brassMat: THREE.Material,
+    interactType: InteractableType
+  ): THREE.Group {
+    const panGroup = new THREE.Group();
+    for (const sx of [-0.46, 0.46]) {
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.55, 6), ironMat);
+      chain.position.set(sx, -0.28, 0);
+      chain.userData.interactable = interactType;
+      panGroup.add(chain);
+      this.interactables.push(chain);
+
+      const pan = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.17, 0.07, 12), brassMat);
+      pan.position.set(sx, -0.56, 0);
+      pan.castShadow = true;
+      pan.userData.interactable = interactType;
+      panGroup.add(pan);
+      this.interactables.push(pan);
+    }
+    return panGroup;
   }
 
   private addVerandahProps(
@@ -2259,7 +2767,7 @@ export class OrchardScene {
       tulsi.add(bushMesh);
     }
 
-    this.scene.add(tulsi);
+    this.currentZone.root.add(tulsi);
     this.boxColliders.push({ minX: -7.32, maxX: -6.28, minZ: 14.68, maxZ: 15.72 });
   }
 
@@ -2329,7 +2837,7 @@ export class OrchardScene {
 
       const mesh = new THREE.Mesh(geo, pathMat);
       mesh.receiveShadow = true;
-      this.scene.add(mesh);
+      this.currentZone.root.add(mesh);
     };
 
     // Main curved footpath from verandah steps to Gate Scale (Kanta) and out toward the lane
@@ -2430,14 +2938,14 @@ export class OrchardScene {
       const m = new THREE.Mesh(mergedA, jambhaMatA);
       m.castShadow = true;
       m.receiveShadow = true;
-      this.scene.add(m);
+      this.currentZone.root.add(m);
     }
     const mergedB = this.mergeBakedGeometries(geosB);
     if (mergedB) {
       const m = new THREE.Mesh(mergedB, jambhaMatB);
       m.castShadow = true;
       m.receiveShadow = true;
-      this.scene.add(m);
+      this.currentZone.root.add(m);
     }
   }
 
@@ -2643,7 +3151,7 @@ export class OrchardScene {
         });
       }
 
-      this.scene.add(treeGroup);
+      this.currentZone.root.add(treeGroup);
       this.circleColliders.push({ x, z, radius: 0.58 });
 
       this.trees.push({
@@ -2666,7 +3174,7 @@ export class OrchardScene {
     if (mergedStains) {
       const stainsMesh = new THREE.Mesh(mergedStains, stainMat);
       stainsMesh.receiveShadow = false;
-      this.scene.add(stainsMesh);
+      this.currentZone.root.add(stainsMesh);
     }
 
     const mergedRoots = this.mergeBakedGeometries(allRootGeos);
@@ -2674,7 +3182,7 @@ export class OrchardScene {
       const rootsMesh = new THREE.Mesh(mergedRoots, trunkMat);
       rootsMesh.castShadow = false;
       rootsMesh.receiveShadow = true;
-      this.scene.add(rootsMesh);
+      this.currentZone.root.add(rootsMesh);
     }
 
     const mergedTrunks = this.mergeBakedGeometries(allTrunkGeos);
@@ -2682,7 +3190,7 @@ export class OrchardScene {
       const trunksMesh = new THREE.Mesh(mergedTrunks, trunkMat);
       trunksMesh.castShadow = true;
       trunksMesh.receiveShadow = true;
-      this.scene.add(trunksMesh);
+      this.currentZone.root.add(trunksMesh);
     }
   }
 
@@ -2734,54 +3242,7 @@ export class OrchardScene {
   }
 
   private buildInstancedDryLeavesAndGrass(): void {
-    // 520 scattered low-poly dry cashew leaves clustered beneath canopies
-    const leafGeo = new THREE.PlaneGeometry(0.24, 0.14);
-    leafGeo.rotateX(-Math.PI / 2);
-    const leafMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      side: THREE.DoubleSide
-    });
-    const leavesPerTree = 32;
-    const totalLeaves = this.trees.length * leavesPerTree;
-    this.totalLeafCount = totalLeaves;
-    const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, totalLeaves);
-    leafInst.receiveShadow = false;
-    this.leafInst = leafInst;
-
-    const palette = [
-      new THREE.Color(0xb5863a), // ochre
-      new THREE.Color(0x9c5328), // russet
-      new THREE.Color(0x6f3b1f), // burnt brown
-      new THREE.Color(0xc49b54) // dry tan
-    ];
-    const dummy = new THREE.Object3D();
-    let idx = 0;
-
-    for (const tree of this.trees) {
-      for (let i = 0; i < leavesPerTree; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const r = 0.65 + Math.pow(Math.random(), 0.7) * 3.15;
-        const lx = tree.position.x + Math.cos(ang) * r;
-        const lz = tree.position.z + Math.sin(ang) * r;
-        const ly = this.getTerrainHeight(lx, lz) + 0.025 + Math.random() * 0.015;
-
-        dummy.position.set(lx, ly, lz);
-        dummy.rotation.set(
-          (Math.random() - 0.5) * 0.25,
-          Math.random() * Math.PI * 2,
-          (Math.random() - 0.5) * 0.25
-        );
-        const s = 0.75 + Math.random() * 0.75;
-        dummy.scale.set(s, 1, s * (0.8 + Math.random() * 0.5));
-        dummy.updateMatrix();
-        leafInst.setMatrixAt(idx, dummy.matrix);
-        leafInst.setColorAt(idx, palette[idx % palette.length]);
-        idx++;
-      }
-    }
-    leafInst.instanceMatrix.needsUpdate = true;
-    if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
-    this.scene.add(leafInst);
+    this.buildInstancedDryLeavesForZone(this.currentZone, (x, z) => this.getCourtyardHeight(x, z));
 
     // Multi-blade grass tufts clustered organically along inner wall base, around rocks & tree roots
     const grassGeo = this.createGrassTuftGeometry();
@@ -2837,13 +3298,14 @@ export class OrchardScene {
       }
     }
 
-    this.totalGrassCount = grassSpots.length;
+    const dummy = new THREE.Object3D();
+    this.currentZone.totalGrassCount = grassSpots.length;
     const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassSpots.length);
-    this.grassInst = grassInst;
+    this.currentZone.grassInst = grassInst;
     const tuftColor = new THREE.Color();
 
     grassSpots.forEach(({ x: gx, z: gz }, i) => {
-      dummy.position.set(gx, this.getTerrainHeight(gx, gz), gz);
+      dummy.position.set(gx, this.getCourtyardHeight(gx, gz), gz);
       dummy.rotation.set(
         (Math.random() - 0.5) * 0.16,
         Math.random() * Math.PI * 2,
@@ -2864,10 +3326,82 @@ export class OrchardScene {
 
     grassInst.instanceMatrix.needsUpdate = true;
     if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
-    this.scene.add(grassInst);
+    this.currentZone.root.add(grassInst);
+  }
+
+  private buildInstancedDryLeavesForZone(
+    zone: ZoneData,
+    heightFn: (x: number, z: number) => number,
+    slopeAligned = false
+  ): void {
+    const leafGeo = new THREE.PlaneGeometry(0.24, 0.14);
+    leafGeo.rotateX(-Math.PI / 2);
+    const leafMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide
+    });
+    const leavesPerTree = 32;
+    const totalLeaves = zone.trees.length * leavesPerTree;
+    zone.totalLeafCount = totalLeaves;
+    const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, totalLeaves);
+    leafInst.receiveShadow = false;
+    zone.leafInst = leafInst;
+
+    const palette = [
+      new THREE.Color(0xb5863a),
+      new THREE.Color(0x9c5328),
+      new THREE.Color(0x6f3b1f),
+      new THREE.Color(0xc49b54)
+    ];
+    const dummy = new THREE.Object3D();
+    const localQuat = new THREE.Quaternion();
+    const slopeQuat = new THREE.Quaternion();
+    const localEuler = new THREE.Euler();
+    let idx = 0;
+
+    for (const tree of zone.trees) {
+      for (let i = 0; i < leavesPerTree; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = 0.65 + Math.pow(Math.random(), 0.7) * 3.15;
+        const lx = tree.position.x + Math.cos(ang) * r;
+        const lz = tree.position.z + Math.sin(ang) * r;
+        const ly = heightFn(lx, lz) + 0.03 + Math.random() * 0.015;
+
+        dummy.position.set(lx, ly, lz);
+        localEuler.set(
+          (Math.random() - 0.5) * 0.25,
+          Math.random() * Math.PI * 2,
+          (Math.random() - 0.5) * 0.25
+        );
+        localQuat.setFromEuler(localEuler);
+        if (slopeAligned) {
+          const slope = this.getDongarSlope(lx, lz);
+          slopeQuat.setFromUnitVectors(this.scratchUp, slope.normal);
+          dummy.quaternion.multiplyQuaternions(slopeQuat, localQuat);
+        } else {
+          dummy.quaternion.copy(localQuat);
+        }
+        const s = 0.75 + Math.random() * 0.75;
+        dummy.scale.set(s, 1, s * (0.8 + Math.random() * 0.5));
+        dummy.updateMatrix();
+        leafInst.setMatrixAt(idx, dummy.matrix);
+        leafInst.setColorAt(idx, palette[idx % palette.length]);
+        idx++;
+      }
+    }
+    leafInst.instanceMatrix.needsUpdate = true;
+    if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
+    zone.root.add(leafInst);
   }
 
   private buildDustMotes(): void {
+    this.buildDustMotesForZone(this.currentZone, (x, z) => this.getCourtyardHeight(x, z));
+  }
+
+  private buildDustMotesForZone(
+    zone: ZoneData,
+    heightFn: (x: number, z: number) => number
+  ): void {
     const count = 160;
     const positions = new Float32Array(count * 3);
     const seeds = new Float32Array(count);
@@ -2875,20 +3409,19 @@ export class OrchardScene {
     for (let i = 0; i < count; i++) {
       let mx = 0;
       let mz = 0;
-      if (i < Math.floor(count * 0.72) && this.trees.length > 0) {
-        // Concentrated under and around sunlit cashew tree canopies
-        const tree = this.trees[i % this.trees.length];
+      if (i < Math.floor(count * 0.72) && zone.trees.length > 0) {
+        const tree = zone.trees[i % zone.trees.length];
         const ang = Math.random() * Math.PI * 2;
         const r = 0.6 + Math.random() * 3.4;
         mx = tree.position.x + Math.cos(ang) * r;
         mz = tree.position.z + Math.sin(ang) * r;
       } else {
-        // Warm sunlit courtyard air
-        mx = -12 + Math.random() * 26;
-        mz = 4 + Math.random() * 14;
+        mx = -10 + Math.random() * 20;
+        mz = 4 + Math.random() * 12;
       }
+      const gy = heightFn(mx, mz);
       positions[i * 3] = mx;
-      positions[i * 3 + 1] = 0.75 + Math.random() * 3.15;
+      positions[i * 3 + 1] = gy + 0.75 + Math.random() * 3.15;
       positions[i * 3 + 2] = mz;
       seeds[i] = i;
     }
@@ -2931,13 +3464,14 @@ export class OrchardScene {
           '#include <begin_vertex>',
           `#include <begin_vertex>
            transformed.x += sin(uTime * 0.4 + aSeed) * 0.18;
-           transformed.y = clamp(transformed.y + sin(uTime * 0.7 + aSeed * 1.3) * 0.22, 0.5, 4.2);`
+           transformed.y += sin(uTime * 0.7 + aSeed * 1.3) * 0.22;`
         );
     };
-    mat.customProgramCacheKey = () => 'dust_motes_v1';
+    mat.customProgramCacheKey = () => 'dust_motes_v2';
 
-    this.dustMotes = new THREE.Points(geo, mat);
-    this.scene.add(this.dustMotes);
+    const motes = new THREE.Points(geo, mat);
+    zone.dustMotes = motes;
+    zone.root.add(motes);
   }
 
   public triggerTreeShake(treeId: number): CashewTree | null {
@@ -2949,10 +3483,1455 @@ export class OrchardScene {
   }
 
   public resetTreeShakes(): void {
-    for (const tree of this.trees) {
-      tree.shakesLeft = 2;
+    for (const z of [this.courtyardData, this.dongarData]) {
+      for (const tree of z.trees) {
+        tree.shakesLeft = 2;
+      }
     }
     this.requestShadowUpdate();
+  }
+
+  private buildDongarZone(): void {
+    this.buildDongarTerrainAndValley();
+    this.buildDongarKopiClearing();
+    this.buildDongarTrees();
+    this.buildDongarFoliageAndMotes();
+  }
+
+  private buildDongarTerrainAndValley(): void {
+    // 1. Single Continuous Non-Uniform Terrain Mesh (zero seams, zero overlapping planes)
+    // High ~0.75m density inside playable slope (x:[-25,25], z:[-38,20]), expanding smoothly to ±230m
+    const segX = 124;
+    const segZ = 132;
+    const mapNonUniform = (t: number, innerHalf: number, outerHalf: number): number => {
+      const a = Math.abs(t);
+      const sgn = t < 0 ? -1 : 1;
+      if (a <= 0.56) {
+        return (t / 0.56) * innerHalf;
+      }
+      const s = (a - 0.56) / 0.44;
+      return sgn * (innerHalf + (outerHalf - innerHalf) * (0.24 * s + 0.76 * s * s));
+    };
+
+    const terrainGeo = new THREE.PlaneGeometry(2, 2, segX, segZ);
+    terrainGeo.rotateX(-Math.PI / 2);
+    const tPos = terrainGeo.attributes.position;
+    for (let i = 0; i < tPos.count; i++) {
+      const u = tPos.getX(i); // -1..1
+      const v = tPos.getZ(i); // -1..1
+      const x = mapNonUniform(u, 25.0, 225.0);
+      const z = -9.0 + mapNonUniform(v, 29.0, 235.0);
+      tPos.setX(i, x);
+      tPos.setZ(i, z);
+      tPos.setY(i, this.getDongarWorldHeight(x, z));
+    }
+    terrainGeo.computeVertexNormals();
+
+    const normals = terrainGeo.attributes.normal;
+    const colors: number[] = [];
+    const colBaseLaterite = new THREE.Color(0x9e462d);
+    const colClearingOchre = new THREE.Color(0xae5938);
+    const colRidgeOchre = new THREE.Color(0xbd6c42);
+    const colDampGully = new THREE.Color(0x6e3222);
+    const colDryGrass = new THREE.Color(0xa68944);
+    const colSlopeOlive = new THREE.Color(0x687c39);
+    const colRockBand = new THREE.Color(0x7c3927);
+    const colValleyGreen = new THREE.Color(0x476b33);
+    const colDeepValley = new THREE.Color(0x37592a);
+    const colCreekBank = new THREE.Color(0x526b36);
+    const colFarMist = new THREE.Color(0x789282);
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < tPos.count; i++) {
+      const x = tPos.getX(i);
+      const y = tPos.getY(i);
+      const z = tPos.getZ(i);
+      const ny = normals.getY(i);
+      const steepness = 1.0 - THREE.MathUtils.clamp(ny, 0, 1);
+
+      const dxOut = x < -21.5 ? -21.5 - x : x > 21.5 ? x - 21.5 : 0;
+      const dzNorth = z < -34.5 ? -34.5 - z : 0;
+      const dzSouth = z > 18.0 ? z - 18.0 : 0;
+      const outDist = Math.hypot(dxOut, Math.max(dzNorth, dzSouth));
+
+      // Playable red-laterite interior shading
+      const gx1 = -6.5 + Math.sin(z * 0.085) * 1.6;
+      const gx2 = 6.2 + Math.cos(z * 0.075) * 1.6;
+      const dGully = Math.min(Math.abs(x - gx1), Math.abs(x - gx2));
+      const inGully =
+        Math.exp(-(dGully * dGully) / (2 * 2.1 * 2.1)) *
+        THREE.MathUtils.smoothstep(-z, -6.5, 1.5) *
+        (1 - THREE.MathUtils.smoothstep(-z, 31.0, 36.0));
+      const clearingWeight =
+        (1 - THREE.MathUtils.smoothstep(-z, -8.5, -4.5)) *
+        (1 - THREE.MathUtils.smoothstep(Math.abs(x), 9.5, 13.5));
+      const ridgeSun =
+        THREE.MathUtils.smoothstep(y, 3.0, 11.5) *
+        (0.5 + 0.5 * Math.sin(x * 0.16 + z * 0.12));
+
+      tmpCol.copy(colBaseLaterite);
+      tmpCol.lerp(colClearingOchre, clearingWeight * 0.72);
+      tmpCol.lerp(colRidgeOchre, ridgeSun * 0.52);
+      tmpCol.lerp(colDampGully, inGully * 0.72);
+
+      // Soft 5.5m outward transition: red laterite -> dry golden-ochre grass -> lush valley greens / rock flanks
+      const grassTransition = THREE.MathUtils.smoothstep(outDist, 0.2, 5.5);
+      if (grassTransition > 0) {
+        const dryPatch = 0.5 + 0.5 * Math.sin(x * 0.065 + z * 0.055);
+        const extCol = new THREE.Color().lerpColors(colDryGrass, colSlopeOlive, dryPatch * 0.65);
+
+        // Lush deep greens down in the lower valley floor
+        const valleyDepth = THREE.MathUtils.smoothstep(-y, 1.0, 12.0);
+        extCol.lerp(colValleyGreen, valleyDepth * 0.82);
+        extCol.lerp(colDeepValley, THREE.MathUtils.smoothstep(-y, 9.0, 18.0) * 0.65);
+
+        // Exposed rust-brown laterite rock bands on steeper sada flanks
+        if (steepness > 0.15) {
+          const rockMask = THREE.MathUtils.clamp((steepness - 0.15) * 2.4, 0, 0.78);
+          extCol.lerp(colRockBand, rockMask);
+        }
+
+        // Moist mossy bank tint near valley creek
+        if (z > 32 && z < 190) {
+          const cd = Math.abs(x - this.getDongarCreekX(z));
+          const bankMask = Math.exp(-(cd * cd) / (2 * 8.0 * 8.0));
+          extCol.lerp(colCreekBank, bankMask * 0.55);
+        }
+
+        tmpCol.lerp(extCol, grassTransition);
+      }
+
+      const micro =
+        (Math.sin(x * 0.43 + z * 0.37) * 0.5 + Math.cos(x * 0.91 - z * 0.67) * 0.5) * 0.028;
+      tmpCol.offsetHSL(0, 0, micro);
+
+      // Warm atmospheric mist on distant Sahyadri ridges
+      const dist = Math.hypot(x, z);
+      const farMix =
+        THREE.MathUtils.smoothstep(dist, 95, 225) * THREE.MathUtils.smoothstep(y, -4, 24);
+      tmpCol.lerp(colFarMist, farMix * 0.68);
+
+      colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+    }
+
+    terrainGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    const terrainMesh = new THREE.Mesh(
+      terrainGeo,
+      new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })
+    );
+    terrainMesh.receiveShadow = true;
+    this.currentZone.root.add(terrainMesh);
+
+    // 2. Winding Konkan Valley Creek Ribbon + Stepped Green Terrace Patches
+    this.buildDongarValleyCreekAndTerraces();
+
+    // 3. Distant Konkan Village Clusters tucked in the lower southern valley (all strictly grounded)
+    this.buildDongarValleyVillages();
+
+    // 4. Playable Slope Outcrops (with colliders) & Natural Perimeter Transition Dressing
+    this.buildDongarBouldersAndPerimeterShrubs();
+
+    // 5. Lush Valley Groves (Forest Trees, Coconut & Supari Palms) + Soaring Coastal Kites
+    this.buildDongarGrovesAndPalms();
+    this.buildDongarSoaringBirds();
+  }
+
+  private buildDongarValleyCreekAndTerraces(): void {
+    // Low-poly winding Konkan creek ribbon nestled into the carved valley floor
+    const steps = 42;
+    const zStart = 38;
+    const zEnd = 176;
+    const positions: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const z = THREE.MathUtils.lerp(zStart, zEnd, t);
+      const cx = this.getDongarCreekX(z);
+      const nextCx = this.getDongarCreekX(z + 1.0);
+      const tx = nextCx - cx;
+      const tz = 1.0;
+      const tLen = Math.hypot(tx, tz) || 1;
+      const nx = -tz / tLen;
+      const nz = tx / tLen;
+
+      const halfW = 2.6 + Math.sin(t * Math.PI * 3) * 0.65;
+      const centerBedY = this.getDongarWorldHeight(cx, z);
+      const waterY = centerBedY + 0.62;
+
+      positions.push(cx - nx * halfW, waterY, z - nz * halfW);
+      positions.push(cx + nx * halfW, waterY, z + nz * halfW);
+
+      if (i < steps) {
+        const b = i * 2;
+        indices.push(b, b + 2, b + 1, b + 1, b + 2, b + 3);
+      }
+    }
+
+    const creekGeo = new THREE.BufferGeometry();
+    creekGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    creekGeo.setIndex(indices);
+    creekGeo.computeVertexNormals();
+    const creekMesh = new THREE.Mesh(
+      creekGeo,
+      new THREE.MeshLambertMaterial({ color: 0x5c96a8, flatShading: true })
+    );
+    creekMesh.castShadow = false;
+    creekMesh.receiveShadow = false;
+    this.currentZone.root.add(creekMesh);
+
+    // Faint stepped green paddy/garden terraces beside the valley villages
+    const terraceGeos: THREE.BufferGeometry[] = [];
+    const terraceClusters: [number, number, number][] = [
+      [-34, 58, 0.25],
+      [25, 70, -0.35]
+    ];
+    terraceClusters.forEach(([tx, tz, rotY]) => {
+      for (let s = 0; s < 3; s++) {
+        const px = tx + Math.sin(rotY) * s * 4.5;
+        const pz = tz + Math.cos(rotY) * s * 4.5;
+        const gy = this.getDongarWorldHeight(px, pz);
+        const stepH = 1.4;
+        this.scratchDummy.position.set(px, gy - stepH * 0.5 + 0.28, pz);
+        this.scratchDummy.rotation.set(0, rotY, 0);
+        this.scratchDummy.scale.set(1, 1, 1);
+        this.scratchDummy.updateMatrix();
+        terraceGeos.push(
+          this.bakeStaticPart(new THREE.BoxGeometry(11.5, stepH, 4.4), this.scratchDummy.matrix, false)
+        );
+      }
+    });
+    const mergedTerraces = this.mergeBakedGeometries(terraceGeos);
+    if (mergedTerraces) {
+      const m = new THREE.Mesh(
+        mergedTerraces,
+        new THREE.MeshLambertMaterial({ color: 0x567f39, flatShading: true })
+      );
+      m.castShadow = false;
+      m.receiveShadow = false;
+      this.currentZone.root.add(m);
+    }
+  }
+
+  private buildDongarValleyVillages(): void {
+    // 3 small village clusters nestled down in the southern Konkan valley among palm groves
+    const vPlinthGeos: THREE.BufferGeometry[] = [];
+    const vWallGeos: THREE.BufferGeometry[] = [];
+    const vRoofGeos: THREE.BufferGeometry[] = [];
+    const houseSpots: [number, number, number, number][] = [
+      // Cluster 1 (SW valley)
+      [-40, 68, 0.42, 0.95],
+      [-46, 75, -0.25, 0.85],
+      // Cluster 2 (Central creek bend)
+      [-9, 88, 0.15, 1.0],
+      [-2, 94, -0.5, 0.88],
+      [-15, 96, 0.72, 0.92],
+      // Cluster 3 (SE shelf)
+      [30, 76, -0.35, 0.96],
+      [37, 83, 0.55, 0.86]
+    ];
+
+    houseSpots.forEach(([hx, hz, rotY, sc]) => {
+      const centerY = this.getDongarWorldHeight(hx, hz);
+      const minCornerY = Math.min(
+        centerY,
+        this.getDongarWorldHeight(hx - 3.2 * sc, hz - 3.0 * sc),
+        this.getDongarWorldHeight(hx + 3.2 * sc, hz - 3.0 * sc),
+        this.getDongarWorldHeight(hx - 3.2 * sc, hz + 3.0 * sc),
+        this.getDongarWorldHeight(hx + 3.2 * sc, hz + 3.0 * sc)
+      );
+      // Plinth extends 1.5m below the lowest corner so zero corners ever float
+      const plinthBottom = minCornerY - 1.5;
+      const plinthTop = centerY + 0.45 * sc;
+      const plinthH = Math.max(1.8, plinthTop - plinthBottom);
+      const plinthMidY = (plinthBottom + plinthTop) * 0.5;
+
+      this.scratchDummy.position.set(hx, plinthTop, hz);
+      this.scratchDummy.rotation.set(0, rotY, 0);
+      this.scratchDummy.scale.set(sc, sc, sc);
+      this.scratchDummy.updateMatrix();
+      const baseM = this.scratchDummy.matrix.clone();
+
+      // Grounded plinth in world Y
+      this.scratchDummy.position.set(hx, plinthMidY, hz);
+      this.scratchDummy.rotation.set(0, rotY, 0);
+      this.scratchDummy.scale.set(sc, 1, sc);
+      this.scratchDummy.updateMatrix();
+      vPlinthGeos.push(
+        this.bakeStaticPart(new THREE.BoxGeometry(6.4, plinthH, 5.0), this.scratchDummy.matrix, false)
+      );
+
+      const pushLocal = (
+        arr: THREE.BufferGeometry[],
+        g: THREE.BufferGeometry,
+        py: number,
+        ry = 0,
+        sx = 1,
+        sy = 1,
+        sz = 1
+      ) => {
+        this.scratchDummy.position.set(0, py, 0);
+        this.scratchDummy.rotation.set(0, ry, 0);
+        this.scratchDummy.scale.set(sx, sy, sz);
+        this.scratchDummy.updateMatrix();
+        const m = new THREE.Matrix4().multiplyMatrices(baseM, this.scratchDummy.matrix);
+        arr.push(this.bakeStaticPart(g, m, false));
+      };
+
+      pushLocal(vWallGeos, new THREE.BoxGeometry(5.4, 2.3, 4.0), 1.15);
+      pushLocal(
+        vRoofGeos,
+        new THREE.ConeGeometry(4.45, 1.65, 4),
+        3.05,
+        Math.PI / 4,
+        1.22,
+        1.0,
+        1.05
+      );
+    });
+
+    const addValleyMerged = (geos: THREE.BufferGeometry[], colorHex: number) => {
+      const mg = this.mergeBakedGeometries(geos);
+      if (!mg) return;
+      const m = new THREE.Mesh(
+        mg,
+        new THREE.MeshLambertMaterial({ color: colorHex, flatShading: true })
+      );
+      m.castShadow = false;
+      m.receiveShadow = false;
+      this.currentZone.root.add(m);
+    };
+    addValleyMerged(vPlinthGeos, 0x7a3423);
+    addValleyMerged(vWallGeos, 0xf2e4cc);
+    addValleyMerged(vRoofGeos, 0xb5492b);
+  }
+
+  private buildDongarBouldersAndPerimeterShrubs(): void {
+    // 1. Interior slope outcrops & boundary colliders (grounded cleanly on getDongarWorldHeight)
+    const rockGeosA: THREE.BufferGeometry[] = [];
+    const rockGeosB: THREE.BufferGeometry[] = [];
+    const extBoulderMatrices: THREE.Matrix4[] = [];
+    const extBoulderColors: THREE.Color[] = [];
+
+    const addPlayableBoulderCluster = (
+      cx: number,
+      cz: number,
+      scale: number,
+      withCollider: boolean,
+      seed: number
+    ) => {
+      const count = 2 + (seed % 3);
+      for (let s = 0; s < count; s++) {
+        const ang = (s / count) * Math.PI * 2 + seed * 0.8;
+        const dist = s === 0 ? 0 : 0.45 * scale;
+        const sx = cx + Math.cos(ang) * dist;
+        const sz = cz + Math.sin(ang) * dist;
+        const sy = this.getDongarWorldHeight(sx, sz);
+        const rad = (s === 0 ? 0.65 : 0.42) * scale;
+        // Sunk deeply into slope so edges never hover
+        this.scratchDummy.position.set(sx, sy + rad * 0.15 - 0.16, sz);
+        this.scratchDummy.rotation.set(seed * 0.5 + s, ang, s * 0.35);
+        this.scratchDummy.scale.set(1.3, 0.78, 1.15);
+        this.scratchDummy.updateMatrix();
+        const baked = this.bakeStaticPart(
+          new THREE.DodecahedronGeometry(rad, 0),
+          this.scratchDummy.matrix,
+          false
+        );
+        if ((seed + s) % 2 === 0) rockGeosA.push(baked);
+        else rockGeosB.push(baked);
+      }
+      if (withCollider) {
+        this.circleColliders.push({ x: cx, z: cz, radius: 0.72 * scale });
+      }
+    };
+
+    // Boundary colliders along West, East & North perimeter + instanced perimeter boulders
+    const colA = new THREE.Color(0x763626);
+    const colB = new THREE.Color(0x5d4a36);
+    const colMossRock = new THREE.Color(0x5b5236);
+    const pushExtBoulder = (bx: number, bz: number, rad: number, seed: number) => {
+      const by = this.getDongarWorldHeight(bx, bz);
+      this.scratchDummy.position.set(bx, by - rad * 0.28, bz);
+      this.scratchDummy.rotation.set(seed * 0.7, seed * 1.1, seed * 0.4);
+      this.scratchDummy.scale.set(1.35 * rad, 0.75 * rad, 1.15 * rad);
+      this.scratchDummy.updateMatrix();
+      extBoulderMatrices.push(this.scratchDummy.matrix.clone());
+      extBoulderColors.push(seed % 3 === 0 ? colMossRock : seed % 2 === 0 ? colA : colB);
+    };
+
+    for (let i = 0; i < 15; i++) {
+      const z = -34 + i * 3.5;
+      this.circleColliders.push({ x: -22.4, z, radius: 0.9 });
+      this.circleColliders.push({ x: 22.4, z, radius: 0.9 });
+      pushExtBoulder(-22.8 - (i % 2) * 1.1, z, 0.78 + (i % 3) * 0.22, i + 1);
+      pushExtBoulder(22.8 + (i % 2) * 1.1, z, 0.78 + (i % 3) * 0.22, i + 21);
+      if (i % 2 === 0) {
+        pushExtBoulder(-24.8 - (i % 3) * 0.9, z + 1.4, 0.95, i + 50);
+        pushExtBoulder(24.8 + (i % 3) * 0.9, z + 1.4, 0.95, i + 70);
+      }
+    }
+    for (let i = 0; i < 12; i++) {
+      const x = -20.5 + i * 3.7;
+      this.circleColliders.push({ x, z: -35.4, radius: 0.95 });
+      pushExtBoulder(x, -35.8 - (i % 2) * 1.1, 0.88 + (i % 3) * 0.22, i + 90);
+      if (i % 2 === 1) {
+        pushExtBoulder(x + 1.4, -37.8, 1.05, i + 110);
+      }
+    }
+
+    // Playable slope outcrops (clear of gullies & trees)
+    const slopeOutcrops: [number, number, number][] = [
+      [-10.5, 0.5, 0.9],
+      [9.5, -1.5, 0.95],
+      [-12.0, -12.5, 1.0],
+      [8.8, -13.0, 0.92],
+      [-5.2, -23.5, 0.88],
+      [6.5, -24.0, 0.92]
+    ];
+    slopeOutcrops.forEach(([ox, oz, sc], idx) => {
+      addPlayableBoulderCluster(ox, oz, sc, true, idx + 70);
+    });
+
+    const mergedRocksA = this.mergeBakedGeometries(rockGeosA);
+    if (mergedRocksA) {
+      const m = new THREE.Mesh(
+        mergedRocksA,
+        new THREE.MeshLambertMaterial({ color: 0x763626, flatShading: true })
+      );
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.currentZone.root.add(m);
+    }
+    const mergedRocksB = this.mergeBakedGeometries(rockGeosB);
+    if (mergedRocksB) {
+      const m = new THREE.Mesh(
+        mergedRocksB,
+        new THREE.MeshLambertMaterial({ color: 0x5d4a36, flatShading: true })
+      );
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.currentZone.root.add(m);
+    }
+
+    if (extBoulderMatrices.length > 0) {
+      const bInst = new THREE.InstancedMesh(
+        new THREE.DodecahedronGeometry(1.0, 0),
+        new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }),
+        extBoulderMatrices.length
+      );
+      bInst.castShadow = false;
+      bInst.receiveShadow = false;
+      extBoulderMatrices.forEach((m, i) => {
+        bInst.setMatrixAt(i, m);
+        bInst.setColorAt(i, extBoulderColors[i]);
+      });
+      bInst.instanceMatrix.needsUpdate = true;
+      if (bInst.instanceColor) bInst.instanceColor.needsUpdate = true;
+      this.currentZone.root.add(bInst);
+    }
+
+    // 2. Instanced Wild Konkan Shrubs softening the playable perimeter transition (no shadows)
+    const shrubMatrices: THREE.Matrix4[] = [];
+    const shrubColors: THREE.Color[] = [];
+    const shrubPalette = [
+      new THREE.Color(0x3a6e2d),
+      new THREE.Color(0x4e7e34),
+      new THREE.Color(0x63853a),
+      new THREE.Color(0x7a7f38)
+    ];
+
+    const addPerimeterShrubCluster = (cx: number, cz: number, scale: number, seed: number) => {
+      for (let f = 0; f < 3; f++) {
+        const sx = cx + (f - 1) * 0.44 * scale;
+        const sz = cz + (f % 2 === 0 ? 0.22 : -0.22) * scale;
+        const sy = this.getDongarWorldHeight(sx, sz);
+        this.scratchDummy.position.set(sx, sy + 0.16 * scale - 0.18, sz);
+        this.scratchDummy.rotation.set(0, seed + f * 1.1, 0);
+        this.scratchDummy.scale.set(
+          (0.65 + f * 0.1) * scale * 1.25,
+          (0.55 + f * 0.08) * scale * 0.85,
+          (0.65 + f * 0.1) * scale * 1.15
+        );
+        this.scratchDummy.updateMatrix();
+        shrubMatrices.push(this.scratchDummy.matrix.clone());
+        shrubColors.push(shrubPalette[(seed + f) % shrubPalette.length]);
+      }
+    };
+
+    // West, East, North & south clearing shoulder clusters (leaving central southern vista clear)
+    for (let i = 0; i < 16; i++) {
+      const z = -34 + i * 3.4;
+      addPerimeterShrubCluster(-23.2 - (i % 3) * 1.2, z, 1.15 + (i % 2) * 0.25, i + 3);
+      addPerimeterShrubCluster(23.2 + (i % 3) * 1.2, z, 1.15 + (i % 2) * 0.25, i + 19);
+    }
+    for (let i = 0; i < 13; i++) {
+      const x = -21.5 + i * 3.6;
+      addPerimeterShrubCluster(x, -36.4 - (i % 3) * 1.1, 1.25, i + 41);
+    }
+    for (const sx of [-19.5, -15.5, -12.5, 13.0, 16.5, 20.0]) {
+      addPerimeterShrubCluster(sx, 18.6, 1.05, Math.abs(Math.round(sx)) + 7);
+    }
+    slopeOutcrops.forEach(([ox, oz], idx) => {
+      addPerimeterShrubCluster(ox + 0.9, oz - 0.55, 0.72, idx + 80);
+    });
+
+    this.currentZone.totalExtShrubCount = shrubMatrices.length;
+    const extShrubInst = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(0.85, 0),
+      new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }),
+      shrubMatrices.length
+    );
+    extShrubInst.castShadow = false;
+    extShrubInst.receiveShadow = false;
+    shrubMatrices.forEach((m, i) => {
+      extShrubInst.setMatrixAt(i, m);
+      extShrubInst.setColorAt(i, shrubColors[i]);
+    });
+    extShrubInst.instanceMatrix.needsUpdate = true;
+    if (extShrubInst.instanceColor) extShrubInst.instanceColor.needsUpdate = true;
+    this.currentZone.extShrubInst = extShrubInst;
+    this.currentZone.root.add(extShrubInst);
+  }
+
+  private buildDongarGrovesAndPalms(): void {
+    // 1. Coconut palms grouped naturally in lower valley & flank groves (strictly grounded)
+    const palmTrunkMat = new THREE.MeshLambertMaterial({ color: 0x73563d });
+    const crownMat = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      flatShading: true,
+      side: THREE.DoubleSide
+    });
+
+    const ribCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0.35, 0.95),
+      new THREE.Vector3(0, 0.12, 2.05),
+      new THREE.Vector3(0, -0.58, 3.05)
+    ]);
+    const ribTemplate = new THREE.TubeGeometry(ribCurve, 8, 0.032, 5, false);
+    const bladeTemplate = new THREE.PlaneGeometry(0.95, 0.56);
+    bladeTemplate.rotateX(-Math.PI / 2);
+    const coconutTemplate = new THREE.SphereGeometry(0.16, 7, 6);
+
+    const frondParts: THREE.BufferGeometry[] = [
+      ribTemplate.index ? ribTemplate.toNonIndexed() : ribTemplate.clone()
+    ];
+    for (let s = 1; s <= 6; s++) {
+      const t = s / 6.5;
+      const pt = ribCurve.getPoint(t);
+      const tangent = ribCurve.getTangent(t);
+      const widthScale = Math.sin(t * Math.PI) * 1.15 + 0.32;
+      this.scratchDummy.position.copy(pt);
+      this.scratchDummy.scale.set(widthScale, 1, 1.15);
+      this.scratchDummy.rotation.set(-Math.atan2(tangent.y, tangent.z), 0, 0);
+      this.scratchDummy.updateMatrix();
+      const bGeo = bladeTemplate.index ? bladeTemplate.toNonIndexed() : bladeTemplate.clone();
+      bGeo.applyMatrix4(this.scratchDummy.matrix);
+      frondParts.push(bGeo);
+    }
+    ribTemplate.dispose();
+    bladeTemplate.dispose();
+    const mergedFrondTemplate = this.mergeBakedGeometries(frondParts)!;
+
+    const palmTrunkGeos: THREE.BufferGeometry[] = [];
+    // Grouped into 4 natural Konkan valley & creekside groves (no isolated sticks on bare hilltops)
+    const palmSpots: [number, number][] = [
+      // SW village grove
+      [-34, 62], [-44, 64], [-38, 74], [-48, 72], [-32, 76], [-50, 80],
+      // Central creek grove
+      [-20, 48], [-12, 56], [-24, 62], [-6, 74], [-18, 82], [-8, 98], [4, 86], [-22, 94],
+      // SE shelf village grove
+      [22, 66], [34, 70], [27, 82], [41, 78], [32, 88],
+      // Lower flank shelter groves (tucked in damp side draws, not bare ridge crests)
+      [-29, 4], [-32, 12], [-28, -10], [29, 2], [32, 10], [28, -12]
+    ];
+
+    palmSpots.forEach(([px, pz], seed) => {
+      const py = this.getDongarWorldHeight(px, pz);
+      // Sunk 1.3m below exact terrain height; trunk & crown share exact basePos
+      const basePos = new THREE.Vector3(px, py - 1.3, pz);
+      const h = 8.2 + (seed % 4) * 0.9;
+      const leanAngle = ((seed % 7) / 7) * Math.PI * 2;
+      const leanDist = 1.15 + (seed % 3) * 0.42;
+      const lx = Math.cos(leanAngle) * leanDist;
+      const lz = Math.sin(leanAngle) * leanDist;
+
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(lx * 0.2, h * 0.35, lz * 0.2),
+        new THREE.Vector3(lx * 0.58, h * 0.72, lz * 0.58),
+        new THREE.Vector3(lx, h, lz)
+      ]);
+
+      const tubularSegments = 14;
+      const radialSegments = 6;
+      const geo = new THREE.TubeGeometry(curve, tubularSegments, 1.0, radialSegments, false);
+      const pos = geo.attributes.position;
+      const ringSize = radialSegments + 1;
+      for (let i = 0; i <= tubularSegments; i++) {
+        const t = i / tubularSegments;
+        const center = curve.getPointAt(t);
+        const radius = THREE.MathUtils.lerp(0.28, 0.12, Math.pow(t, 0.85));
+        for (let j = 0; j < ringSize; j++) {
+          const idx = i * ringSize + j;
+          pos.setXYZ(
+            idx,
+            center.x + (pos.getX(idx) - center.x) * radius + basePos.x,
+            center.y + (pos.getY(idx) - center.y) * radius + basePos.y,
+            center.z + (pos.getZ(idx) - center.z) * radius + basePos.z
+          );
+        }
+      }
+      geo.computeVertexNormals();
+      palmTrunkGeos.push(geo);
+
+      const crown = new THREE.Group();
+      const tip = curve.getPoint(1);
+      crown.position.set(basePos.x + tip.x, basePos.y + tip.y, basePos.z + tip.z);
+
+      const crownParts: THREE.BufferGeometry[] = [];
+      for (let c = 0; c < 3; c++) {
+        const ca = (c / 3) * Math.PI * 2 + seed;
+        this.scratchDummy.position.set(Math.cos(ca) * 0.17, -0.17, Math.sin(ca) * 0.17);
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1, 1.15, 1);
+        this.scratchDummy.updateMatrix();
+        crownParts.push(this.createColoredPart(coconutTemplate, 0x4b311d, this.scratchDummy.matrix));
+      }
+      for (let f = 0; f < 9; f++) {
+        const ang = (f / 9) * Math.PI * 2 + seed * 0.4;
+        this.scratchDummy.position.set(0, 0, 0);
+        this.scratchDummy.rotation.set(0.08 + (f % 3) * 0.14, ang, 0, 'YXZ');
+        this.scratchDummy.scale.setScalar(0.88 + (f % 3) * 0.1);
+        this.scratchDummy.updateMatrix();
+        crownParts.push(
+          this.createColoredPart(
+            mergedFrondTemplate,
+            f % 2 === 0 ? 0x3b7a34 : 0x4e913d,
+            this.scratchDummy.matrix
+          )
+        );
+      }
+      const crownGeo = this.mergeBakedGeometries(crownParts);
+      if (crownGeo) {
+        const cm = new THREE.Mesh(crownGeo, crownMat);
+        cm.castShadow = false;
+        cm.receiveShadow = false;
+        crown.add(cm);
+      }
+      this.currentZone.palmSways.push({ crown, phase: seed * 1.1, speed: 0.85 + (seed % 3) * 0.18 });
+      this.currentZone.root.add(crown);
+    });
+
+    coconutTemplate.dispose();
+    mergedFrondTemplate.dispose();
+
+    const mergedTrunks = this.mergeBakedGeometries(palmTrunkGeos);
+    if (mergedTrunks) {
+      const m = new THREE.Mesh(mergedTrunks, palmTrunkMat);
+      m.castShadow = false;
+      m.receiveShadow = false;
+      this.currentZone.root.add(m);
+    }
+
+    // 2. Slender Supari (Areca Nut) Palm Groves nestled along the creek & village wadis
+    const supariTrunkMatrices: THREE.Matrix4[] = [];
+    const supariCrownMatrices: THREE.Matrix4[] = [];
+    const supariClusters: [number, number][] = [
+      [-16, 64],
+      [-21, 72],
+      [19, 72],
+      [-37, 82],
+      [4, 102]
+    ];
+    const supariTrunkH = 10.5;
+    supariClusters.forEach(([cx, cz], cIdx) => {
+      for (let k = 0; k < 6; k++) {
+        const ang = (k / 6) * Math.PI * 2 + cIdx;
+        const dist = 1.6 + (k % 3) * 1.4;
+        const sx = cx + Math.cos(ang) * dist;
+        const sz = cz + Math.sin(ang) * dist;
+        const sy = this.getDongarWorldHeight(sx, sz);
+        const sc = 0.85 + ((cIdx + k) % 4) * 0.1;
+        const baseY = sy - 1.3;
+        const leanX = Math.cos(ang + 0.5) * 0.035;
+        const leanZ = Math.sin(ang + 0.5) * 0.035;
+
+        this.scratchDummy.position.set(sx, baseY + supariTrunkH * 0.5 * sc, sz);
+        this.scratchDummy.rotation.set(leanZ, ang, -leanX);
+        this.scratchDummy.scale.set(1, sc, 1);
+        this.scratchDummy.updateMatrix();
+        supariTrunkMatrices.push(this.scratchDummy.matrix.clone());
+
+        this.scratchDummy.position.set(
+          sx + Math.sin(leanX) * supariTrunkH * sc * 0.5,
+          baseY + supariTrunkH * sc,
+          sz + Math.sin(leanZ) * supariTrunkH * sc * 0.5
+        );
+        this.scratchDummy.rotation.set(0, ang, 0);
+        this.scratchDummy.scale.set(1.45 * sc, 0.72 * sc, 1.45 * sc);
+        this.scratchDummy.updateMatrix();
+        supariCrownMatrices.push(this.scratchDummy.matrix.clone());
+      }
+    });
+
+    const supariTrunkInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.065, 0.13, supariTrunkH, 5),
+      new THREE.MeshLambertMaterial({ color: 0x7d654d }),
+      supariTrunkMatrices.length
+    );
+    supariTrunkInst.castShadow = false;
+    supariTrunkInst.receiveShadow = false;
+    supariTrunkMatrices.forEach((m, i) => supariTrunkInst.setMatrixAt(i, m));
+    supariTrunkInst.instanceMatrix.needsUpdate = true;
+    this.currentZone.root.add(supariTrunkInst);
+
+    const supariCrownInst = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(1.0, 0),
+      new THREE.MeshLambertMaterial({ color: 0x458034, flatShading: true }),
+      supariCrownMatrices.length
+    );
+    supariCrownInst.castShadow = false;
+    supariCrownInst.receiveShadow = false;
+    supariCrownMatrices.forEach((m, i) => supariCrownInst.setMatrixAt(i, m));
+    supariCrownInst.instanceMatrix.needsUpdate = true;
+    this.currentZone.root.add(supariCrownInst);
+
+    // 3. Lush Konkan Forest & Mango/Jackfruit Groves hugging valley floor, creek & lower flanks
+    const groveCenters: [number, number, number][] = [
+      // Creekside & valley floor groves
+      [-28, 42, 7], [-14, 46, 6], [14, 48, 6], [-26, 78, 8], [16, 84, 7],
+      [-48, 56, 7], [-54, 90, 8], [46, 66, 8], [52, 98, 7], [-18, 114, 8], [22, 116, 8],
+      // Lower hill flank draws (framing the orchard naturally without floating on high bare ridges)
+      [-32, -4, 7], [-34, -22, 7], [-30, -38, 7],
+      [32, -6, 7], [34, -24, 7], [30, -38, 7],
+      [-14, -46, 6], [14, -46, 6]
+    ];
+
+    const trunkH = 4.2;
+    const fTrunkMatrices: THREE.Matrix4[] = [];
+    const fPuffMatrices: THREE.Matrix4[] = [];
+    const fPuffColors: THREE.Color[] = [];
+    const canopyPalette = [
+      new THREE.Color(0x2e5926), // deep emerald
+      new THREE.Color(0x4b7430), // sunlit olive
+      new THREE.Color(0x3b682c), // mango/jackfruit green
+      new THREE.Color(0x637234)  // warm dry-season foliage
+    ];
+
+    let treeCounter = 0;
+    groveCenters.forEach(([gx, gz, count], gIdx) => {
+      for (let k = 0; k < count; k++) {
+        const ang = (k / count) * Math.PI * 2 + gIdx * 1.3;
+        const rad = 2.5 + ((k * 37 + gIdx * 19) % 100) / 100 * 9.5;
+        const tx = gx + Math.cos(ang) * rad;
+        const tz = gz + Math.sin(ang) * rad;
+        const ty = this.getDongarWorldHeight(tx, tz);
+        const sc = 0.85 + ((treeCounter * 29) % 100) / 100 * 0.55;
+        // Bottom of trunk is guaranteed 1.3m below exact terrain height
+        const baseY = ty - 1.3;
+
+        this.scratchDummy.position.set(tx, baseY + trunkH * 0.5 * sc, tz);
+        this.scratchDummy.rotation.set(0, treeCounter * 0.9, ((treeCounter % 3) - 1) * 0.05);
+        this.scratchDummy.scale.set(sc, sc, sc);
+        this.scratchDummy.updateMatrix();
+        fTrunkMatrices.push(this.scratchDummy.matrix.clone());
+
+        const col = canopyPalette[treeCounter % canopyPalette.length];
+        for (let p = 0; p < 3; p++) {
+          const pa = (p / 3) * Math.PI * 2 + treeCounter;
+          const ox = p === 2 ? 0 : Math.cos(pa) * 1.15 * sc;
+          const oz = p === 2 ? 0 : Math.sin(pa) * 1.15 * sc;
+          const oy = baseY + trunkH * sc + (p === 2 ? 0.95 : 0.2) * sc;
+          const puffR = (p === 2 ? 2.15 : 1.75) * sc;
+          this.scratchDummy.position.set(tx + ox, oy, tz + oz);
+          this.scratchDummy.rotation.set(0, pa, 0);
+          this.scratchDummy.scale.set(1.22 * puffR, 0.78 * puffR, 1.15 * puffR);
+          this.scratchDummy.updateMatrix();
+          fPuffMatrices.push(this.scratchDummy.matrix.clone());
+          fPuffColors.push(col);
+        }
+        treeCounter++;
+      }
+    });
+
+    const fTrunkInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.22, 0.42, trunkH, 6),
+      new THREE.MeshLambertMaterial({ color: 0x5c3e2a }),
+      fTrunkMatrices.length
+    );
+    fTrunkInst.castShadow = false;
+    fTrunkInst.receiveShadow = false;
+    fTrunkMatrices.forEach((m, i) => fTrunkInst.setMatrixAt(i, m));
+    fTrunkInst.instanceMatrix.needsUpdate = true;
+    this.currentZone.root.add(fTrunkInst);
+
+    const fPuffInst = new THREE.InstancedMesh(
+      new THREE.DodecahedronGeometry(1.0, 0),
+      new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }),
+      fPuffMatrices.length
+    );
+    fPuffInst.castShadow = false;
+    fPuffInst.receiveShadow = false;
+    fPuffMatrices.forEach((m, i) => {
+      fPuffInst.setMatrixAt(i, m);
+      fPuffInst.setColorAt(i, fPuffColors[i]);
+    });
+    fPuffInst.instanceMatrix.needsUpdate = true;
+    if (fPuffInst.instanceColor) fPuffInst.instanceColor.needsUpdate = true;
+    this.currentZone.root.add(fPuffInst);
+  }
+
+  private buildDongarSoaringBirds(): void {
+    // Simple low-poly V-wing coastal kite/eagle silhouette (~12 triangles)
+    const positions = new Float32Array([
+      // Left wing
+      0, 0, 0.25,   -0.95, 0.22, -0.15,   -0.45, 0.08, -0.28,
+      0, 0, 0.25,   -0.45, 0.08, -0.28,   0, 0.02, -0.2,
+      // Right wing
+      0, 0, 0.25,   0.45, 0.08, -0.28,    0.95, 0.22, -0.15,
+      0, 0, 0.25,   0, 0.02, -0.2,        0.45, 0.08, -0.28,
+      // Tail wedge
+      0, 0.02, -0.16,  -0.18, 0.04, -0.52,  0.18, 0.04, -0.52
+    ]);
+    const birdGeo = new THREE.BufferGeometry();
+    birdGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    birdGeo.computeVertexNormals();
+
+    const birdConfigs: SoaringBird[] = [
+      { centerX: -12, centerZ: 54, baseY: 19, radiusX: 16, radiusZ: 12, speed: 0.18, phase: 0.0, scale: 1.05 },
+      { centerX: 8, centerZ: 64, baseY: 22, radiusX: 19, radiusZ: 14, speed: 0.15, phase: 1.8, scale: 1.15 },
+      { centerX: -24, centerZ: 76, baseY: 24, radiusX: 22, radiusZ: 15, speed: 0.13, phase: 3.1, scale: 1.1 },
+      { centerX: 18, centerZ: 48, baseY: 18, radiusX: 14, radiusZ: 11, speed: 0.21, phase: 4.4, scale: 0.95 },
+      { centerX: -4, centerZ: 88, baseY: 26, radiusX: 24, radiusZ: 16, speed: 0.12, phase: 5.2, scale: 1.2 },
+      { centerX: 28, centerZ: 74, baseY: 21, radiusX: 17, radiusZ: 13, speed: 0.16, phase: 2.5, scale: 1.0 }
+    ];
+
+    const birdsInst = new THREE.InstancedMesh(
+      birdGeo,
+      new THREE.MeshLambertMaterial({ color: 0x3b2619, side: THREE.DoubleSide }),
+      birdConfigs.length
+    );
+    birdsInst.castShadow = false;
+    birdsInst.receiveShadow = false;
+    birdsInst.frustumCulled = false;
+
+    this.currentZone.birds = birdConfigs;
+    this.currentZone.birdsInst = birdsInst;
+    this.updateSoaringBirds(this.currentZone, 0);
+    this.currentZone.root.add(birdsInst);
+  }
+
+  private updateSoaringBirds(zone: ZoneData, dt: number): void {
+    const inst = zone.birdsInst;
+    if (!inst || zone.birds.length === 0) return;
+    zone.birdTime += dt;
+    const bt = zone.birdTime;
+
+    for (let i = 0; i < zone.birds.length; i++) {
+      const b = zone.birds[i];
+      const ang = bt * b.speed + b.phase;
+      const x = b.centerX + Math.cos(ang) * b.radiusX;
+      const z = b.centerZ + Math.sin(ang) * b.radiusZ;
+      const y = b.baseY + Math.sin(ang * 2.0 + b.phase) * 1.4;
+
+      const vx = -Math.sin(ang) * b.radiusX;
+      const vz = Math.cos(ang) * b.radiusZ;
+      const heading = Math.atan2(vx, vz);
+
+      this.scratchDummy.position.set(x, y, z);
+      this.scratchDummy.rotation.set(0.05 * Math.sin(ang * 2), heading, -0.22, 'YXZ');
+      this.scratchDummy.scale.setScalar(b.scale);
+      this.scratchDummy.updateMatrix();
+      inst.setMatrixAt(i, this.scratchDummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+  }
+
+  private buildDongarKopiClearing(): void {
+    const bambooMat = new THREE.MeshStandardMaterial({ color: 0xb08b46, roughness: 0.78 });
+    const darkBambooMat = new THREE.MeshStandardMaterial({ color: 0x7a5b2c, roughness: 0.85 });
+    const thatchMat = new THREE.MeshStandardMaterial({ color: 0x8c6d3c, roughness: 0.95, flatShading: true });
+    const thatchTrimMat = new THREE.MeshStandardMaterial({ color: 0x6e532b, roughness: 0.96, flatShading: true });
+    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x823926, roughness: 0.92 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.82 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0x734a2b, roughness: 0.78 });
+    const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    const kopiGroup = new THREE.Group();
+    kopiGroup.position.set(-1.1, 0, 14.5);
+
+    const bambooGeos: THREE.BufferGeometry[] = [];
+    const screenGeos: THREE.BufferGeometry[] = [];
+    const thatchGeos: THREE.BufferGeometry[] = [];
+    const trimGeos: THREE.BufferGeometry[] = [];
+
+    const pushPart = (
+      arr: THREE.BufferGeometry[],
+      geo: THREE.BufferGeometry,
+      px: number,
+      py: number,
+      pz: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ) => {
+      this.scratchDummy.position.set(px, py, pz);
+      this.scratchDummy.rotation.set(rx, ry, rz);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      arr.push(this.bakeStaticPart(geo, this.scratchDummy.matrix, false));
+    };
+
+    const addKopiOccluder = (w: number, h: number, d: number, lx: number, ly: number, lz: number) => {
+      const proxy = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), proxyMat);
+      const wx = kopiGroup.position.x + lx;
+      const wy = kopiGroup.position.y + ly;
+      const wz = kopiGroup.position.z + lz;
+      proxy.position.set(wx, wy, wz);
+      proxy.matrixAutoUpdate = false;
+      proxy.updateMatrix();
+      proxy.matrixWorld.copy(proxy.matrix);
+      this.occluders.push(proxy);
+      this.occluderEntries.push({
+        mesh: proxy,
+        x: wx,
+        z: wz,
+        radius: Math.hypot(w * 0.5, d * 0.5)
+      });
+    };
+
+    // Compact earthen floor plinth
+    const kopiPlinth = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.14, 3.6), plinthMat);
+    kopiPlinth.position.set(0, 0.07, 0);
+    kopiPlinth.receiveShadow = true;
+    kopiGroup.add(kopiPlinth);
+
+    // 6 weathered bamboo support poles
+    for (const px of [-2.1, 0, 2.1]) {
+      for (const pz of [-1.45, 1.45]) {
+        const poleH = pz < 0 ? 2.45 : 2.15;
+        pushPart(bambooGeos, new THREE.CylinderGeometry(0.065, 0.078, poleH, 7), px, poleH * 0.5, pz);
+        this.circleColliders.push({
+          x: kopiGroup.position.x + px,
+          z: kopiGroup.position.z + pz,
+          radius: 0.18
+        });
+      }
+    }
+
+    // Horizontal bamboo cross-beams & rafters
+    pushPart(bambooGeos, new THREE.CylinderGeometry(0.05, 0.05, 4.6, 6), 0, 2.42, -1.45, 0, 0, Math.PI / 2);
+    pushPart(bambooGeos, new THREE.CylinderGeometry(0.05, 0.05, 4.6, 6), 0, 2.12, 1.45, 0, 0, Math.PI / 2);
+    for (const px of [-2.1, -0.7, 0.7, 2.1]) {
+      pushPart(bambooGeos, new THREE.CylinderGeometry(0.042, 0.042, 3.4, 6), px, 2.28, 0, Math.PI / 2 - 0.1, 0, 0);
+    }
+
+    // Woven bamboo rear half-screen & side shelter slats
+    pushPart(screenGeos, new THREE.BoxGeometry(4.2, 1.35, 0.08), 0, 0.82, 1.45);
+    addKopiOccluder(4.2, 1.35, 0.16, 0, 0.82, 1.45);
+    this.boxColliders.push({
+      minX: kopiGroup.position.x - 2.2,
+      maxX: kopiGroup.position.x + 2.2,
+      minZ: kopiGroup.position.z + 1.32,
+      maxZ: kopiGroup.position.z + 1.62
+    });
+
+    // Sloped palm-thatch roof canopy
+    pushPart(thatchGeos, new THREE.BoxGeometry(5.1, 0.22, 3.8), 0, 2.44, 0, 0.11, 0, 0);
+    addKopiOccluder(5.1, 0.28, 3.8, 0, 2.44, 0);
+    // Layered thatch eaves tufts along front & back edges
+    for (let i = -5; i <= 5; i++) {
+      pushPart(trimGeos, new THREE.ConeGeometry(0.32, 0.45, 5), i * 0.45, 2.52, -1.88, -Math.PI * 0.38, 0, 0);
+      pushPart(trimGeos, new THREE.ConeGeometry(0.32, 0.45, 5), i * 0.45, 2.18, 1.88, Math.PI * 0.38, 0, 0);
+    }
+
+    // Rustic terracotta water pot & coiled rope tucked beside the east kopi post
+    const potPts = [
+      new THREE.Vector2(0.001, 0),
+      new THREE.Vector2(0.14, 0.06),
+      new THREE.Vector2(0.2, 0.22),
+      new THREE.Vector2(0.11, 0.36),
+      new THREE.Vector2(0.14, 0.41)
+    ];
+    const potMesh = new THREE.Mesh(
+      new THREE.LatheGeometry(potPts, 10),
+      new THREE.MeshStandardMaterial({ color: 0xa64b32, roughness: 0.78 })
+    );
+    potMesh.position.set(1.65, 0.14, 0.95);
+    potMesh.castShadow = true;
+    kopiGroup.add(potMesh);
+
+    const ropeCoil = new THREE.Mesh(
+      new THREE.TorusGeometry(0.18, 0.045, 6, 14),
+      new THREE.MeshStandardMaterial({ color: 0xc29e61, roughness: 0.92 })
+    );
+    ropeCoil.rotation.x = Math.PI / 2;
+    ropeCoil.position.set(-1.6, 0.18, 0.95);
+    kopiGroup.add(ropeCoil);
+
+    const addKopiMerged = (geos: THREE.BufferGeometry[], mat: THREE.Material, cast: boolean, rec: boolean) => {
+      const mGeo = this.mergeBakedGeometries(geos);
+      if (!mGeo) return;
+      const m = new THREE.Mesh(mGeo, mat);
+      m.castShadow = cast;
+      m.receiveShadow = rec;
+      kopiGroup.add(m);
+    };
+    addKopiMerged(bambooGeos, bambooMat, true, true);
+    addKopiMerged(screenGeos, darkBambooMat, true, true);
+    addKopiMerged(thatchGeos, thatchMat, true, true);
+    addKopiMerged(trimGeos, thatchTrimMat, false, false);
+
+    this.currentZone.root.add(kopiGroup);
+
+    // Clear 3.5m flat side bay west of kopi (x: -8.5..-5.0) reserved for Sprint 2C Niro Press & Drum Roaster
+    // Clear sightline north from Field Crate (-4.0, 12.6) reserved for Sprint 2B Rope-Pulley Chute
+
+    // 1. Field Harvest Crate
+    const crateGroup = this.createCrateStation(this.currentZone, woodMat, rimMat);
+    this.currentZone.root.add(crateGroup);
+    this.boxColliders.push({
+      minX: this.cratePos.x - 0.75,
+      maxX: this.cratePos.x + 0.75,
+      minZ: this.cratePos.z - 0.6,
+      maxZ: this.cratePos.z + 0.6
+    });
+
+    // 2. Field Workbench
+    const benchGroup = this.createWorkbenchStation(this.currentZone, woodMat, rimMat);
+    this.currentZone.root.add(benchGroup);
+    this.boxColliders.push({
+      minX: this.workbenchPos.x - 1.1,
+      maxX: this.workbenchPos.x + 1.1,
+      minZ: this.workbenchPos.z - 0.6,
+      maxZ: this.workbenchPos.z + 0.6
+    });
+
+    // 3. Sun-Drying Tarpaulin / Angan Mat
+    const matGroup = this.createDryingMatStation(this.currentZone);
+    this.currentZone.root.add(matGroup);
+
+    // 4. Evening Kanta Weighing Scale hanging from a wooden tripod near the trailhead
+    const tripodGroup = new THREE.Group();
+    tripodGroup.position.copy(this.scalePos);
+
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x3b3835, metalness: 0.65, roughness: 0.4 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xdca83b, metalness: 0.7, roughness: 0.32 });
+
+    const apex = new THREE.Vector3(0, 2.55, 0);
+    for (let p = 0; p < 3; p++) {
+      const ang = (p / 3) * Math.PI * 2 + 0.35;
+      const foot = new THREE.Vector3(Math.cos(ang) * 1.15, 0, Math.sin(ang) * 1.15);
+      const len = foot.distanceTo(apex);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.085, len, 7), woodMat);
+      leg.position.copy(foot).add(apex).multiplyScalar(0.5);
+      leg.lookAt(apex);
+      leg.rotateX(Math.PI / 2);
+      leg.castShadow = true;
+      leg.userData.interactable = 'scale' satisfies InteractableType;
+      tripodGroup.add(leg);
+      this.interactables.push(leg);
+    }
+
+    const hookRod = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), ironMat);
+    hookRod.position.set(0, 2.18, 0);
+    hookRod.userData.interactable = 'scale' satisfies InteractableType;
+    tripodGroup.add(hookRod);
+
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.05, 0.05), brassMat);
+    beam.position.set(0, 1.85, 0);
+    beam.userData.interactable = 'scale' satisfies InteractableType;
+    tripodGroup.add(beam);
+
+    const scalePanGroup = this.createScalePanAssembly(ironMat, brassMat, 'scale');
+    scalePanGroup.position.set(0, 1.85, 0);
+    tripodGroup.add(scalePanGroup);
+    this.currentZone.scalePanGroup = scalePanGroup;
+
+    const scaleLantern = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.1, 0.12, 0.24, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0xe6a62e,
+        emissive: 0xff9d2e,
+        emissiveIntensity: 0.55,
+        roughness: 0.35
+      })
+    );
+    scaleLantern.position.set(0.15, 2.25, 0.15);
+    scaleLantern.userData.interactable = 'scale' satisfies InteractableType;
+    tripodGroup.add(scaleLantern);
+
+    const scaleLanternLight = new THREE.PointLight(0xff9f40, 0, 12, 1.7);
+    scaleLanternLight.position.set(0.15, 2.2, 0.15);
+    tripodGroup.add(scaleLanternLight);
+    this.currentZone.lanternLights.push(scaleLanternLight);
+
+    this.currentZone.root.add(tripodGroup);
+    this.interactables.push(hookRod, beam, scaleLantern);
+    this.circleColliders.push({ x: this.scalePos.x, z: this.scalePos.z, radius: 0.62 });
+
+    // 5. Return Trail Signpost
+    const returnSign = this.createTrailSignpost(
+      '← Homestead Courtyard',
+      'travel_courtyard',
+      -0.45
+    );
+    returnSign.position.copy(this.travelSignPos);
+    this.currentZone.root.add(returnSign);
+    this.circleColliders.push({
+      x: this.travelSignPos.x,
+      z: this.travelSignPos.z,
+      radius: 0.32
+    });
+  }
+
+  private buildDongarTrees(): void {
+    // 15 wild Konkan cashew trees scattered across lower, mid, and upper slope elevations,
+    // clear of the 2 rain gullies (gx1 ~ -6.5, gx2 ~ +6.2), boulders, and base clearing.
+    const positions: [number, number][] = [
+      // Lower slope (z ~ +2..+4)
+      [-16.0, 3.5],
+      [-1.5, 2.5],
+      [13.5, 3.0],
+      [18.0, -1.5],
+      // Mid-lower slope (z ~ -5..-10)
+      [-17.5, -7.5],
+      [-11.5, -5.5],
+      [0.5, -8.0],
+      [15.5, -9.5],
+      // Mid-upper slope (z ~ -17..-21)
+      [-16.0, -18.5],
+      [-1.0, -17.5],
+      [12.5, -18.0],
+      [18.2, -21.0],
+      // Upper ridge (z ~ -27..-30)
+      [-13.5, -28.0],
+      [-0.5, -29.5],
+      [13.0, -28.5]
+    ];
+
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3d28, roughness: 0.92 });
+    const canopyFoliageMat = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      flatShading: true
+    });
+    const leafColorHexes = [0x34622b, 0x457932, 0x598d39, 0x4b7028];
+    const stainMat = new THREE.MeshLambertMaterial({
+      map: this.createFeatheredLeafStainTexture(),
+      transparent: true,
+      depthWrite: false
+    });
+    const sharedStainGeo = new THREE.PlaneGeometry(7.0, 7.0);
+    const sharedRootGeo = new THREE.ConeGeometry(0.17, 0.78, 5);
+    const trunkOcclProxyMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    const allStainGeos: THREE.BufferGeometry[] = [];
+    const allRootGeos: THREE.BufferGeometry[] = [];
+    const allTrunkGeos: THREE.BufferGeometry[] = [];
+    const treeWorldMat = new THREE.Matrix4();
+    const localMat = new THREE.Matrix4();
+    const slopeMat = new THREE.Matrix4();
+    const lookTarget = new THREE.Vector3();
+
+    positions.forEach(([x, z], idx) => {
+      const y = this.getDongarHeight(x, z);
+      const slope = this.getDongarSlope(x, z);
+      const heightScale = 0.88 + ((idx * 41) % 100) / 100 * 0.42;
+      const leanAngle = (((idx * 59) % 100) / 100 - 0.5) * 0.52; // gnarlier wild lean
+      const leanDir = idx * 2.15;
+
+      this.scratchDummy.position.set(x, y, z);
+      this.scratchDummy.rotation.set(0, 0, 0);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      treeWorldMat.copy(this.scratchDummy.matrix);
+
+      // Terrain-normal-aligned ground leaf stain
+      this.scratchQuat.setFromUnitVectors(this.scratchUp, slope.normal);
+      this.scratchDummy.position.set(x, y + 0.035, z);
+      this.scratchDummy.quaternion.copy(this.scratchQuat);
+      this.scratchDummy.rotateX(-Math.PI / 2);
+      this.scratchDummy.rotateZ(idx * 0.8);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      slopeMat.copy(this.scratchDummy.matrix);
+      allStainGeos.push(this.bakeStaticPart(sharedStainGeo.clone(), slopeMat, true));
+
+      // Knobby exposed roots anchored slightly deeper for steep inclines (castShadow = false)
+      for (let r = 0; r < 4; r++) {
+        const ra = (r / 4) * Math.PI * 2 + idx * 0.65;
+        const rx = x + Math.cos(ra) * 0.36;
+        const rz = z + Math.sin(ra) * 0.36;
+        const ry = this.getDongarHeight(rx, rz);
+        this.scratchDummy.position.set(rx, ry + 0.08, rz);
+        this.scratchDummy.rotation.set(Math.sin(ra) * 0.98, 0, -Math.cos(ra) * 0.98);
+        this.scratchDummy.scale.set(1, 1, 1);
+        this.scratchDummy.updateMatrix();
+        allRootGeos.push(this.bakeStaticPart(sharedRootGeo.clone(), this.scratchDummy.matrix, false));
+      }
+
+      // Trunk extended -0.6m below ground so bases never float on slopes
+      const leanX = Math.cos(leanDir) * Math.sin(leanAngle);
+      const leanZ = Math.sin(leanDir) * Math.sin(leanAngle);
+      const trunkAbove = 1.68 * heightScale;
+      const trunkEmbed = 0.6;
+      const totalTrunkH = trunkAbove + trunkEmbed;
+
+      const trunkGeo = new THREE.CylinderGeometry(0.25, 0.44, totalTrunkH, 7);
+      const midOffset = (trunkAbove - trunkEmbed) * 0.5;
+      this.scratchDummy.position.set(leanX * 0.45, midOffset, leanZ * 0.45);
+      this.scratchDummy.rotation.set(leanZ, 0, -leanX);
+      this.scratchDummy.scale.set(1, 1, 1);
+      this.scratchDummy.updateMatrix();
+      localMat.multiplyMatrices(treeWorldMat, this.scratchDummy.matrix);
+      allTrunkGeos.push(this.bakeStaticPart(trunkGeo.clone(), localMat, false));
+
+      const trunkProxy = new THREE.Mesh(trunkGeo, trunkOcclProxyMat);
+      trunkProxy.position.set(x + leanX * 0.45, y + midOffset, z + leanZ * 0.45);
+      trunkProxy.rotation.set(leanZ, 0, -leanX);
+      trunkProxy.matrixAutoUpdate = false;
+      trunkProxy.updateMatrix();
+      trunkProxy.matrixWorld.copy(trunkProxy.matrix);
+      this.occluders.push(trunkProxy);
+      this.occluderEntries.push({
+        mesh: trunkProxy,
+        x: trunkProxy.position.x,
+        z: trunkProxy.position.z,
+        radius: Math.max(0.7, totalTrunkH * 0.55)
+      });
+
+      const treeGroup = new THREE.Group();
+      treeGroup.position.set(x, y, z);
+
+      const canopyGroup = new THREE.Group();
+      canopyGroup.position.set(leanX * trunkAbove, trunkAbove * 0.92, leanZ * trunkAbove);
+      treeGroup.add(canopyGroup);
+
+      const branchGeos: THREE.BufferGeometry[] = [];
+      const foliageParts: THREE.BufferGeometry[] = [];
+
+      const branchCount = 4 + (idx % 2);
+      for (let b = 0; b < branchCount; b++) {
+        const ang = (b / branchCount) * Math.PI * 2 + idx * 0.8 + (b % 2) * 0.3;
+        const dist = (1.42 + ((idx + b) % 3) * 0.34) * Math.sqrt(heightScale);
+        const bx = Math.cos(ang) * dist;
+        const bz = Math.sin(ang) * dist;
+        const by = (0.85 + (b % 2) * 0.48) * heightScale;
+
+        this.scratchDummy.position.set(bx * 0.5, by * 0.5, bz * 0.5);
+        this.scratchDummy.scale.set(1, 1, 1);
+        lookTarget.set(bx, by + 0.45, bz);
+        this.scratchDummy.lookAt(lookTarget);
+        this.scratchDummy.rotateX(Math.PI / 2);
+        this.scratchDummy.updateMatrix();
+        branchGeos.push(
+          this.bakeStaticPart(
+            new THREE.CylinderGeometry(0.085, 0.19, dist * 1.38, 6),
+            this.scratchDummy.matrix,
+            false
+          )
+        );
+
+        const puffRadius = (1.36 + ((idx + b) % 3) * 0.24) * Math.pow(heightScale, 0.35);
+        const puffGeo = new THREE.DodecahedronGeometry(puffRadius, 0);
+        this.scratchDummy.position.set(bx * 1.05, by + 0.55, bz * 1.05);
+        this.scratchDummy.scale.set(1.24, 0.72, 1.14);
+        this.scratchDummy.rotation.set(b * 0.3, ang, 0.22);
+        this.scratchDummy.updateMatrix();
+        foliageParts.push(
+          this.createColoredPart(
+            puffGeo,
+            leafColorHexes[(idx + b) % leafColorHexes.length],
+            this.scratchDummy.matrix
+          )
+        );
+        puffGeo.dispose();
+      }
+
+      for (let c = 0; c < 2; c++) {
+        const crownGeo = new THREE.DodecahedronGeometry(
+          (1.68 - c * 0.25) * Math.pow(heightScale, 0.35),
+          0
+        );
+        this.scratchDummy.position.set(
+          (c - 0.5) * 0.65,
+          (1.65 + c * 0.45) * heightScale,
+          (0.5 - c) * 0.5
+        );
+        this.scratchDummy.rotation.set(0, 0, 0);
+        this.scratchDummy.scale.set(1.28, 0.74, 1.18);
+        this.scratchDummy.updateMatrix();
+        foliageParts.push(
+          this.createColoredPart(
+            crownGeo,
+            leafColorHexes[(idx + c + 1) % leafColorHexes.length],
+            this.scratchDummy.matrix
+          )
+        );
+        crownGeo.dispose();
+      }
+
+      const mergedBranches = this.mergeBakedGeometries(branchGeos);
+      if (mergedBranches) {
+        const branchMesh = new THREE.Mesh(mergedBranches, trunkMat);
+        branchMesh.castShadow = true;
+        canopyGroup.add(branchMesh);
+      }
+
+      const canopyCenter = new THREE.Vector3(
+        x + leanX * trunkAbove,
+        y + trunkAbove + 1.4,
+        z + leanZ * trunkAbove
+      );
+
+      const mergedFoliage = this.mergeBakedGeometries(foliageParts);
+      if (mergedFoliage) {
+        const foliageMesh = new THREE.Mesh(mergedFoliage, canopyFoliageMat);
+        foliageMesh.castShadow = true;
+        foliageMesh.receiveShadow = true;
+        foliageMesh.userData.treeId = idx;
+        canopyGroup.add(foliageMesh);
+        this.treeCanopyTargets.push(foliageMesh);
+        this.treeCanopyEntries.push({
+          mesh: foliageMesh,
+          x: canopyCenter.x,
+          z: canopyCenter.z,
+          radius: 4.5
+        });
+      }
+
+      this.currentZone.root.add(treeGroup);
+      this.circleColliders.push({ x, z, radius: 0.58 });
+
+      this.trees.push({
+        id: idx,
+        group: treeGroup,
+        canopyGroup,
+        position: new THREE.Vector3(x, y, z),
+        trunkRadius: 0.58,
+        canopyCenter,
+        canopyRadius: 3.4,
+        shakeTimer: 0,
+        shakesLeft: 2
+      });
+    });
+
+    sharedStainGeo.dispose();
+    sharedRootGeo.dispose();
+
+    const mergedStains = this.mergeBakedGeometries(allStainGeos);
+    if (mergedStains) {
+      const stainsMesh = new THREE.Mesh(mergedStains, stainMat);
+      stainsMesh.receiveShadow = false;
+      this.currentZone.root.add(stainsMesh);
+    }
+
+    const mergedRoots = this.mergeBakedGeometries(allRootGeos);
+    if (mergedRoots) {
+      const rootsMesh = new THREE.Mesh(mergedRoots, trunkMat);
+      rootsMesh.castShadow = false;
+      rootsMesh.receiveShadow = true;
+      this.currentZone.root.add(rootsMesh);
+    }
+
+    const mergedTrunks = this.mergeBakedGeometries(allTrunkGeos);
+    if (mergedTrunks) {
+      const trunksMesh = new THREE.Mesh(mergedTrunks, trunkMat);
+      trunksMesh.castShadow = true;
+      trunksMesh.receiveShadow = true;
+      this.currentZone.root.add(trunksMesh);
+    }
+  }
+
+  private buildDongarFoliageAndMotes(): void {
+    this.buildInstancedDryLeavesForZone(
+      this.currentZone,
+      (x, z) => this.getDongarHeight(x, z),
+      true
+    );
+
+    const grassGeo = this.createGrassTuftGeometry();
+    const grassMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide
+    });
+    const grassPalette = [
+      new THREE.Color(0x4e6c2c),
+      new THREE.Color(0x6d7c35),
+      new THREE.Color(0x9b8c46)
+    ];
+
+    const grassSpots: { x: number; z: number; tall: boolean }[] = [];
+    const addCluster = (cx: number, cz: number, count: number, spread: number, tall = false) => {
+      for (let k = 0; k < count; k++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = Math.random() * spread;
+        const gx = THREE.MathUtils.clamp(cx + Math.cos(ang) * dist, -24.5, 24.5);
+        const gz = THREE.MathUtils.clamp(cz + Math.sin(ang) * dist, -37.2, 19.2);
+        grassSpots.push({ x: gx, z: gz, tall });
+      }
+    };
+
+    // Wild fern/grass tufts along hill flanks, perimeter transition, tree roots & gully edges
+    for (let z = -35; z <= 16; z += 3.8) {
+      addCluster(-21.6, z, 5, 1.3, true);
+      addCluster(21.6, z, 5, 1.3, true);
+    }
+    for (let x = -20; x <= 20; x += 3.8) {
+      addCluster(x, -35.0, 5, 1.3, true);
+    }
+    for (const sx of [-19.0, -15.5, -12.5, 13.0, 16.0, 19.2]) {
+      addCluster(sx, 17.8, 4, 1.1, true);
+    }
+    for (const tree of this.trees) {
+      for (let c = 0; c < 3; c++) {
+        const ang = (c / 3) * Math.PI * 2 + tree.id * 0.9;
+        const r = 0.55 + Math.random() * 0.4;
+        addCluster(tree.position.x + Math.cos(ang) * r, tree.position.z + Math.sin(ang) * r, 3, 0.38);
+      }
+    }
+    for (let z = -28; z <= 4; z += 6) {
+      const gx1 = -6.5 + Math.sin(z * 0.085) * 1.6;
+      const gx2 = 6.2 + Math.cos(z * 0.075) * 1.6;
+      addCluster(gx1 + 1.9, z, 3, 0.6);
+      addCluster(gx2 - 1.9, z, 3, 0.6);
+    }
+
+    const dummy = new THREE.Object3D();
+    this.currentZone.totalGrassCount = grassSpots.length;
+    const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassSpots.length);
+    grassInst.castShadow = false;
+    grassInst.receiveShadow = false;
+    this.currentZone.grassInst = grassInst;
+    const tuftColor = new THREE.Color();
+
+    grassSpots.forEach(({ x: gx, z: gz, tall }, i) => {
+      dummy.position.set(gx, this.getDongarWorldHeight(gx, gz) - 0.02, gz);
+      dummy.rotation.set(
+        (Math.random() - 0.5) * 0.2,
+        Math.random() * Math.PI * 2,
+        (Math.random() - 0.5) * 0.2
+      );
+      const height = tall ? 0.32 + Math.random() * 0.28 : 0.22 + Math.random() * 0.22;
+      const xzScale = tall ? 1.05 + Math.random() * 0.55 : 0.9 + Math.random() * 0.5;
+      dummy.scale.set(xzScale, height, xzScale);
+      dummy.updateMatrix();
+      grassInst.setMatrixAt(i, dummy.matrix);
+
+      const baseCol = grassPalette[i % grassPalette.length];
+      const nextCol = grassPalette[(i + 1) % grassPalette.length];
+      tuftColor.lerpColors(baseCol, nextCol, Math.random() * 0.45);
+      tuftColor.offsetHSL(0, 0, (Math.random() - 0.5) * 0.05);
+      grassInst.setColorAt(i, tuftColor);
+    });
+
+    grassInst.instanceMatrix.needsUpdate = true;
+    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+    this.currentZone.root.add(grassInst);
+
+    this.buildDustMotesForZone(this.currentZone, (x, z) => this.getDongarHeight(x, z));
   }
 
   public update(dt: number, gameState: GameState): void {
@@ -2974,13 +4953,17 @@ export class OrchardScene {
       }
     }
 
-    // Sway distant coconut palms & animate Arabian Sea shimmer
-    for (const palm of this.palmSways) {
+    // Sway distant coconut palms & animate Arabian Sea shimmer (courtyard only)
+    for (const palm of this.currentZone.palmSways) {
       palm.crown.rotation.z = Math.sin(t * palm.speed + palm.phase) * 0.045;
       palm.crown.rotation.x = Math.cos(t * palm.speed * 0.8 + palm.phase) * 0.03;
     }
-    this.seaTex.offset.x = (t * 0.015) % 1;
-    this.seaTex.offset.y = Math.sin(t * 0.25) * 0.03;
+    if (this.activeZone === 'courtyard') {
+      this.seaTex.offset.x = (t * 0.015) % 1;
+      this.seaTex.offset.y = Math.sin(t * 0.25) * 0.03;
+    } else if (dt > 0) {
+      this.updateSoaringBirds(this.currentZone, dt);
+    }
 
     // Tree wobble animation
     let anyTreeShaking = false;
@@ -3002,33 +4985,43 @@ export class OrchardScene {
       this.requestShadowUpdate();
     }
 
-    this.scalePanGroup.rotation.z = Math.sin(t * 1.1) * 0.035;
-
-    // Upper Terrace Gate swings open once unlocked
-    const targetGateAngle = gameState.upperTerraceUnlocked ? -Math.PI * 0.48 : 0;
-    const prevGateY = this.terraceBarPivot.rotation.y;
-    this.terraceBarPivot.rotation.y = THREE.MathUtils.lerp(
-      prevGateY,
-      targetGateAngle,
-      Math.min(1, dt * 5)
-    );
-    if (Math.abs(this.terraceBarPivot.rotation.y - prevGateY) > 0.001) {
-      this.requestShadowUpdate();
+    if (this.currentZone.scalePanGroup) {
+      this.currentZone.scalePanGroup.rotation.z = Math.sin(t * 1.1) * 0.035;
     }
 
-    // Physical growing mound in Verandah Drop-Off Crate
-    if (gameState.crateWetCount !== this.lastCrateVisualCount) {
-      this.lastCrateVisualCount = gameState.crateWetCount;
-      this.rebuildCrateMound(gameState.crateWetCount);
+    // Upper Terrace Gate & Village Trail Signpost in Courtyard
+    if (this.courtyardTravelSignGroup) {
+      this.courtyardTravelSignGroup.visible = gameState.upperTerraceUnlocked;
+    }
+    if (this.activeZone === 'courtyard') {
+      const targetGateAngle = gameState.upperTerraceUnlocked ? -Math.PI * 0.48 : 0;
+      const prevGateY = this.terraceBarPivot.rotation.y;
+      this.terraceBarPivot.rotation.y = THREE.MathUtils.lerp(
+        prevGateY,
+        targetGateAngle,
+        Math.min(1, dt * 5)
+      );
+      if (Math.abs(this.terraceBarPivot.rotation.y - prevGateY) > 0.001) {
+        this.requestShadowUpdate();
+      }
+    }
+
+    // Physical growing mound in Verandah / Field Drop-Off Crate
+    const crateSig = `${this.activeZone}_${gameState.crateWetCount}_${gameState.crateWildWetCount}`;
+    if (crateSig !== this.lastCrateVisualSig) {
+      this.lastCrateVisualSig = crateSig;
+      this.rebuildCrateMound(gameState.crateWetCount, gameState.crateWildWetCount);
     }
 
     // Sun-Drying Angan Mat: visible spread + wet-to-dried color transition + floating progress sprite
     const dryBucket = Math.round(gameState.matDryProgress * 12);
-    const matKey = `${gameState.hasDryingMat}_${gameState.matDryingCount}_${gameState.matDriedCount}_${dryBucket}`;
+    const matKey = `${this.activeZone}_${gameState.hasDryingMat}_${gameState.matDryingCount}_${gameState.matWildDryingCount}_${gameState.matDriedCount}_${gameState.matWildDriedCount}_${dryBucket}`;
     if (matKey !== this.lastMatVisualKey) {
       this.lastMatVisualKey = matKey;
-      this.matRolledMesh.visible = !gameState.hasDryingMat;
-      this.matUnrolledGroup.visible = gameState.hasDryingMat;
+      if (this.currentZone.matRolledMesh && this.currentZone.matUnrolledGroup) {
+        this.currentZone.matRolledMesh.visible = !gameState.hasDryingMat;
+        this.currentZone.matUnrolledGroup.visible = gameState.hasDryingMat;
+      }
       if (gameState.hasDryingMat) {
         this.rebuildMatSpread(gameState);
       }
@@ -3036,8 +5029,8 @@ export class OrchardScene {
 
     this.updateMatSprite(gameState);
 
-    // Update world-space tutorial waypoint beacon
-    if (!gameState.tutorialCompleted) {
+    // Update world-space tutorial waypoint beacon (Homestead Courtyard only)
+    if (this.activeZone === 'courtyard' && !gameState.tutorialCompleted) {
       if (gameState.tutorialStep === 1) {
         this.tutorialMarkerGroup.visible = true;
         this.tutorialMarkerGroup.position.set(
@@ -3071,82 +5064,125 @@ export class OrchardScene {
     }
   }
 
-  private rebuildCrateMound(wetCount: number): void {
+  private rebuildCrateMound(wetCount: number, wildWetCount: number): void {
+    const mesh = this.currentZone.crateInstancedMesh;
+    if (!mesh) return;
+
     const visualCount = Math.min(54, Math.max(0, wetCount));
-    this.crateInstancedMesh.count = visualCount;
+    mesh.count = visualCount;
     if (visualCount <= 0) return;
 
-    // Mound height scales smoothly with wetCount
+    const wildRatio = wildWetCount / Math.max(1, wetCount);
+    const wildVisual = Math.round(visualCount * wildRatio);
+    const stdYellow = new THREE.Color(0xf2b705);
+    const stdRed = new THREE.Color(0xd94826);
+    const wildGold = new THREE.Color(0xe89b1e);
+    const wildCrimson = new THREE.Color(0xc92a1d);
+
     const moundPeak = Math.min(0.42, 0.05 + wetCount * 0.007);
 
     for (let i = 0; i < visualCount; i++) {
       const frac = i / Math.max(1, visualCount - 1);
       const u = Math.sin(i * 12.9898) * 0.5;
       const v = Math.cos(i * 78.233) * 0.5;
-      // Higher items taper inward to form a natural heap
       const taper = 1 - frac * 0.45;
       const rx = u * 0.96 * taper;
       const rz = v * 0.74 * taper;
       const centerLift = (1 - Math.hypot(rx / 0.52, rz / 0.42) * 0.55) * moundPeak;
       const ry = Math.max(0.03, centerLift + frac * 0.14);
 
+      const isWild = i < wildVisual;
+      const s = isWild ? 1.18 : 1.0;
       this.scratchDummy.position.set(rx, ry, rz);
       this.scratchDummy.rotation.set(0, 0, 0);
-      this.scratchDummy.scale.set(1.12, 0.78, 0.92);
+      this.scratchDummy.scale.set(1.12 * s, 0.78 * s, 0.92 * s);
       this.scratchDummy.updateMatrix();
-      this.crateInstancedMesh.setMatrixAt(i, this.scratchDummy.matrix);
+      mesh.setMatrixAt(i, this.scratchDummy.matrix);
+      mesh.setColorAt(
+        i,
+        isWild ? (i % 2 === 0 ? wildGold : wildCrimson) : i % 2 === 0 ? stdYellow : stdRed
+      );
     }
-    this.crateInstancedMesh.instanceMatrix.needsUpdate = true;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
   private rebuildMatSpread(gameState: GameState): void {
+    const mesh = this.currentZone.matInstancedMesh;
+    const mat = this.currentZone.matInstancedMat;
+    if (!mesh || !mat) return;
+
     const total = Math.min(48, Math.max(0, gameState.matDryingCount + gameState.matDriedCount));
-    this.matInstancedMesh.count = total;
+    mesh.count = total;
     if (total <= 0) return;
 
     const p = gameState.matDryingCount > 0 ? gameState.matDryProgress : 1;
     this.scratchColorB.lerpColors(this.matWetColor, this.matDriedColor, p);
-    this.matInstancedMat.roughness = THREE.MathUtils.lerp(0.32, 0.9, p);
+    this.scratchColorA.lerpColors(this.matWildWetColor, this.matWildDriedColor, p);
+    mat.roughness = THREE.MathUtils.lerp(0.32, 0.9, p);
 
-    const dryingRatio =
-      gameState.matDryingCount / Math.max(1, gameState.matDryingCount + gameState.matDriedCount);
-    const dryingVisual = Math.round(total * dryingRatio);
+    const totalAll = Math.max(1, gameState.matDryingCount + gameState.matDriedCount);
+    const dryingVisual = Math.round(total * (gameState.matDryingCount / totalAll));
+    const wildDryingVisual = Math.round(
+      dryingVisual * (gameState.matWildDryingCount / Math.max(1, gameState.matDryingCount))
+    );
+    const driedVisual = total - dryingVisual;
+    const wildDriedVisual = Math.round(
+      driedVisual * (gameState.matWildDriedCount / Math.max(1, gameState.matDriedCount))
+    );
 
     for (let i = 0; i < total; i++) {
       const isDryingPiece = i < dryingVisual;
+      const isWildPiece = isDryingPiece
+        ? i < wildDryingVisual
+        : i - dryingVisual < wildDriedVisual;
       const rx = Math.sin(i * 19.31) * 1.25;
       const rz = Math.cos(i * 43.17) * 0.85;
+      const s = isWildPiece ? 1.18 : 1.0;
       this.scratchDummy.position.set(rx, 0.035, rz);
       this.scratchDummy.rotation.set(0, i * 0.9, 0);
-      this.scratchDummy.scale.set(1.18, 0.65, 0.88);
+      this.scratchDummy.scale.set(1.18 * s, 0.65 * s, 0.88 * s);
       this.scratchDummy.updateMatrix();
-      this.matInstancedMesh.setMatrixAt(i, this.scratchDummy.matrix);
-      this.matInstancedMesh.setColorAt(i, isDryingPiece ? this.scratchColorB : this.matDriedColor);
+      mesh.setMatrixAt(i, this.scratchDummy.matrix);
+      mesh.setColorAt(
+        i,
+        isDryingPiece
+          ? isWildPiece
+            ? this.scratchColorA
+            : this.scratchColorB
+          : isWildPiece
+            ? this.matWildDriedColor
+            : this.matDriedColor
+      );
     }
-    this.matInstancedMesh.instanceMatrix.needsUpdate = true;
-    if (this.matInstancedMesh.instanceColor) {
-      this.matInstancedMesh.instanceColor.needsUpdate = true;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) {
+      mesh.instanceColor.needsUpdate = true;
     }
   }
 
   private updateMatSprite(gameState: GameState): void {
+    const sprite = this.currentZone.matProgressSprite;
+    const canvas = this.currentZone.matProgressCanvas;
+    const tex = this.currentZone.matProgressTex;
+    if (!sprite || !canvas || !tex) return;
+
     if (!gameState.hasDryingMat || (gameState.matDryingCount === 0 && gameState.matDriedCount === 0)) {
-      this.matProgressSprite.visible = false;
+      sprite.visible = false;
       return;
     }
 
     const key =
       gameState.matDryingCount > 0
-        ? `dry_${gameState.matDryRemainingSeconds}_${gameState.matDryingCount}`
-        : `done_${gameState.matDriedCount}`;
+        ? `${this.activeZone}_dry_${gameState.matDryRemainingSeconds}_${gameState.matDryingCount}`
+        : `${this.activeZone}_done_${gameState.matDriedCount}`;
     if (key === this.lastMatSpriteKey) return;
     this.lastMatSpriteKey = key;
 
-    this.matProgressSprite.visible = true;
-    const ctx = this.matProgressCanvas.getContext('2d')!;
+    sprite.visible = true;
+    const ctx = canvas.getContext('2d')!;
     ctx.clearRect(0, 0, 256, 72);
 
-    // Translucent dark pill
     ctx.fillStyle = 'rgba(18, 13, 10, 0.78)';
     ctx.beginPath();
     ctx.roundRect(12, 8, 232, 56, 14);
@@ -3169,7 +5205,7 @@ export class OrchardScene {
       ctx.fillStyle = '#b9e37c';
       ctx.fillText(`${gameState.matDriedCount} Sun-Dried Ready!`, 128, 42);
     }
-    this.matProgressTex.needsUpdate = true;
+    tex.needsUpdate = true;
   }
 
   private updateDaylight(p: number): void {
@@ -3178,7 +5214,9 @@ export class OrchardScene {
       .set(Math.cos(sunAngle), Math.sin(sunAngle) * 0.82 + 0.1, -0.38)
       .normalize();
 
-    this.sunLight.position.copy(this.scratchSunDir).multiplyScalar(50);
+    this.sunLight.position
+      .copy(this.currentZone.shadowCenter)
+      .addScaledVector(this.scratchSunDir, 54);
     this.skyMat.uniforms.uSunDir.value.copy(this.scratchSunDir);
 
     // Morning -> Afternoon -> Deep Konkan Tangerine-Violet Sunset
@@ -3207,23 +5245,22 @@ export class OrchardScene {
 
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(this.scratchFogCol);
-      this.scene.fog.density =
-        p > 0.72 ? THREE.MathUtils.lerp(0.008, 0.0125, (p - 0.72) / 0.28) : 0.008;
+      if (this.activeZone === 'dongar') {
+        this.scene.fog.density =
+          p > 0.72 ? THREE.MathUtils.lerp(0.0056, 0.0092, (p - 0.72) / 0.28) : 0.0056;
+      } else {
+        this.scene.fog.density =
+          p > 0.72 ? THREE.MathUtils.lerp(0.008, 0.0125, (p - 0.72) / 0.28) : 0.008;
+      }
     }
 
-    // Warm lantern glow illuminates verandah and Kanta scale toward sunset
+    // Warm lantern glow illuminates active zone stations & Kanta scale toward sunset
     const lanternAmt = THREE.MathUtils.smoothstep(p, 0.65, 0.96);
-    const vIntensity = lanternAmt * 3.2;
-    const sIntensity = lanternAmt * 3.0;
-    this.verandahLanternLight.intensity = vIntensity;
-    this.scaleLanternLight.intensity = sIntensity;
-    const vVis = vIntensity > 0.001;
-    const sVis = sIntensity > 0.001;
-    if (this.verandahLanternLight.visible !== vVis) {
-      this.verandahLanternLight.visible = vVis;
-    }
-    if (this.scaleLanternLight.visible !== sVis) {
-      this.scaleLanternLight.visible = sVis;
+    const intensity = lanternAmt * 3.1;
+    const vis = intensity > 0.001;
+    for (const light of this.currentZone.lanternLights) {
+      light.intensity = intensity;
+      if (light.visible !== vis) light.visible = vis;
     }
   }
 }

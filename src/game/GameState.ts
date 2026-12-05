@@ -2,10 +2,16 @@ import * as THREE from 'three';
 
 export type ToolMode = 'nail' | 'hook';
 export type CashewColorType = 'yellow' | 'red';
+export type ZoneId = 'courtyard' | 'dongar';
 export type ContainerTier = 'none' | 'paintBucket' | 'wovenTopli' | 'jumboTopli';
 export type BucketTier = 'paint' | 'woven' | 'jumbo';
 export type BucketPlacementState = 'carried' | 'placed';
 export type GraphicsQuality = 'high' | 'balanced' | 'low';
+
+export interface CashewItem {
+  colorType: CashewColorType;
+  isHeirloom: boolean;
+}
 
 export type UpgradeId =
   | 'paint_bucket'
@@ -102,7 +108,10 @@ export const DRY_DURATION_SECONDS = 25;
 export const CASHEWS_PER_KG = 10;
 export const WET_PRICE_PER_KG = 80;
 export const DRIED_PRICE_PER_KG = 180;
+export const WILD_WET_PRICE_PER_KG = 160;
+export const WILD_DRIED_PRICE_PER_KG = 360;
 export const DEMO_GOAL_RUPEES = 1500;
+export const DONGAR_GOAL_RUPEES = 6500;
 
 const SAVE_STORAGE_KEY = 'konkan_kaju_save_v1';
 const QUALITY_STORAGE_KEY = 'sawant_baug_quality';
@@ -119,10 +128,15 @@ interface SavedData {
   tutorialCompleted: boolean;
   tutorialStep: number;
   isMuted?: boolean;
+  activeZone?: ZoneId;
+  crateWildWetCount?: number;
+  matWildDryingCount?: number;
+  matWildDriedCount?: number;
 }
 
 export interface SkeweredCashew {
   colorType: CashewColorType;
+  isHeirloom: boolean;
 }
 
 export interface DaySaleSummary {
@@ -132,29 +146,40 @@ export interface DaySaleSummary {
   unfinishedMatCount: number;
   wetKg: number;
   driedKg: number;
-  totalKg: number;
   wetEarnings: number;
   driedEarnings: number;
+  wildWetCount: number;
+  wildDriedCount: number;
+  wildUnfinishedMatCount: number;
+  wildWetKg: number;
+  wildDriedKg: number;
+  wildWetEarnings: number;
+  wildDriedEarnings: number;
+  totalKg: number;
   totalEarnings: number;
   unStoredCount: number;
   isNightfall: boolean;
 }
 
 export class GameState {
+  public activeZone: ZoneId = 'courtyard';
   public day = 1;
   public dayTime = 0; // 0..DAY_DURATION_SECONDS
   public balance = 0;
 
   public bucketCount = 0;
-  public bucketCashews: CashewColorType[] = [];
+  public bucketCashews: CashewItem[] = [];
   public pendingBucketCount = 0;
   public bucketState: BucketPlacementState = 'carried';
   public placedBucketPos = new THREE.Vector3(0, 0, 0);
   public crateWetCount = 0;
+  public crateWildWetCount = 0;
 
   public matDryingCount = 0;
+  public matWildDryingCount = 0;
   public matDryElapsed = 0;
   public matDriedCount = 0;
+  public matWildDriedCount = 0;
 
   public skewered: SkeweredCashew[] = [];
   public isNailClogged = false;
@@ -449,7 +474,9 @@ export class GameState {
       if (this.matDryElapsed >= DRY_DURATION_SECONDS) {
         dryCompletedCount = this.matDryingCount;
         this.matDriedCount += this.matDryingCount;
+        this.matWildDriedCount += this.matWildDryingCount;
         this.matDryingCount = 0;
+        this.matWildDryingCount = 0;
         this.matDryElapsed = 0;
       }
     }
@@ -460,12 +487,15 @@ export class GameState {
   /**
    * Reserves capacity for cashews currently flying toward the bucket.
    */
-  public popSkeweredForFlight(): CashewColorType[] {
+  public popSkeweredForFlight(): CashewItem[] {
     if (this.skewered.length === 0) return [];
     const space = this.remainingBucketSpace;
     if (space <= 0) return [];
     const moved = Math.min(space, this.skewered.length);
-    const popped = this.skewered.splice(0, moved).map((s) => s.colorType);
+    const popped = this.skewered.splice(0, moved).map((s) => ({
+      colorType: s.colorType,
+      isHeirloom: s.isHeirloom
+    }));
     this.pendingBucketCount += popped.length;
     return popped;
   }
@@ -482,13 +512,17 @@ export class GameState {
   /**
    * Commits a reserved flying cashew into the physical bucket pile on impact.
    */
-  public commitCashewToBucket(colorType: CashewColorType, fromPending = true): boolean {
+  public commitCashewToBucket(
+    colorType: CashewColorType,
+    fromPending = true,
+    isHeirloom = false
+  ): boolean {
     if (fromPending && this.pendingBucketCount > 0) {
       this.pendingBucketCount -= 1;
     }
     if (this.bucketCount >= this.carryCapacity) return false;
     this.bucketCount += 1;
-    this.bucketCashews.push(colorType);
+    this.bucketCashews.push({ colorType, isHeirloom });
     return true;
   }
 
@@ -503,27 +537,32 @@ export class GameState {
     const moved = Math.min(space, this.skewered.length);
     const popped = this.skewered.splice(0, moved);
     for (const item of popped) {
-      this.bucketCashews.push(item.colorType);
+      this.bucketCashews.push({ colorType: item.colorType, isHeirloom: item.isHeirloom });
     }
     this.bucketCount += moved;
     return moved;
   }
 
   /**
-   * Dumps bucket into Verandah Crate. Returns count dumped.
+   * Dumps bucket into Verandah / Field Crate. Returns count dumped.
    */
   public dumpToCrate(): number {
     if (this.skewered.length > 0) {
       const moved = Math.min(this.skewered.length, Math.max(0, this.carryCapacity - this.bucketCount));
       const popped = this.skewered.splice(0, moved);
       for (const item of popped) {
-        this.bucketCashews.push(item.colorType);
+        this.bucketCashews.push({ colorType: item.colorType, isHeirloom: item.isHeirloom });
       }
       this.bucketCount += moved;
     }
     if (this.bucketCount <= 0) return 0;
     const amount = this.bucketCount;
+    let wildAmount = 0;
+    for (const item of this.bucketCashews) {
+      if (item.isHeirloom) wildAmount++;
+    }
     this.crateWetCount += amount;
+    this.crateWildWetCount += wildAmount;
     this.bucketCount = 0;
     this.bucketCashews = [];
     this.pendingBucketCount = 0;
@@ -543,13 +582,17 @@ export class GameState {
       const moved = Math.min(this.skewered.length, Math.max(0, this.carryCapacity - this.bucketCount));
       const popped = this.skewered.splice(0, moved);
       for (const item of popped) {
-        this.bucketCashews.push(item.colorType);
+        this.bucketCashews.push({ colorType: item.colorType, isHeirloom: item.isHeirloom });
       }
       this.bucketCount += moved;
     }
     if (this.bucketCount <= 0) return 0;
 
     const amount = this.bucketCount;
+    let wildAmount = 0;
+    for (const item of this.bucketCashews) {
+      if (item.isHeirloom) wildAmount++;
+    }
     if (this.matDryingCount > 0) {
       this.matDryElapsed =
         (this.matDryElapsed * this.matDryingCount) / (this.matDryingCount + amount);
@@ -557,6 +600,7 @@ export class GameState {
       this.matDryElapsed = 0;
     }
     this.matDryingCount += amount;
+    this.matWildDryingCount += wildAmount;
     this.bucketCount = 0;
     this.bucketCashews = [];
     this.pendingBucketCount = 0;
@@ -567,28 +611,48 @@ export class GameState {
    * Non-destructive preview of today's Verandah & Drying Mat yield for the Kanta ledger.
    */
   public previewEveningSale(): DaySaleSummary {
-    const unfinishedMatCount = this.matDryingCount;
-    const wetCount = this.crateWetCount + unfinishedMatCount;
-    const driedCount = this.matDriedCount;
+    const stdCrateWet = Math.max(0, this.crateWetCount - this.crateWildWetCount);
+    const stdUnfinishedMat = Math.max(0, this.matDryingCount - this.matWildDryingCount);
+    const stdDried = Math.max(0, this.matDriedCount - this.matWildDriedCount);
+
+    const wildCrateWet = Math.min(this.crateWetCount, this.crateWildWetCount);
+    const wildUnfinishedMat = Math.min(this.matDryingCount, this.matWildDryingCount);
+    const wildDried = Math.min(this.matDriedCount, this.matWildDriedCount);
+
+    const wetCount = stdCrateWet + stdUnfinishedMat;
+    const driedCount = stdDried;
+    const wildWetCount = wildCrateWet + wildUnfinishedMat;
+    const wildDriedCount = wildDried;
 
     const wetKg = wetCount / CASHEWS_PER_KG;
     const driedKg = driedCount / CASHEWS_PER_KG;
-    const totalKg = wetKg + driedKg;
+    const wildWetKg = wildWetCount / CASHEWS_PER_KG;
+    const wildDriedKg = wildDriedCount / CASHEWS_PER_KG;
+    const totalKg = wetKg + driedKg + wildWetKg + wildDriedKg;
 
     const wetEarnings = Math.round(wetKg * WET_PRICE_PER_KG);
     const driedEarnings = Math.round(driedKg * DRIED_PRICE_PER_KG);
-    const totalEarnings = wetEarnings + driedEarnings;
+    const wildWetEarnings = Math.round(wildWetKg * WILD_WET_PRICE_PER_KG);
+    const wildDriedEarnings = Math.round(wildDriedKg * WILD_DRIED_PRICE_PER_KG);
+    const totalEarnings = wetEarnings + driedEarnings + wildWetEarnings + wildDriedEarnings;
 
     return {
       day: this.day,
       wetCount,
       driedCount,
-      unfinishedMatCount,
+      unfinishedMatCount: stdUnfinishedMat,
       wetKg,
       driedKg,
-      totalKg,
       wetEarnings,
       driedEarnings,
+      wildWetCount,
+      wildDriedCount,
+      wildUnfinishedMatCount: wildUnfinishedMat,
+      wildWetKg,
+      wildDriedKg,
+      wildWetEarnings,
+      wildDriedEarnings,
+      totalKg,
       totalEarnings,
       unStoredCount: this.unStoredCashewsCount,
       isNightfall: this.isNightfall
@@ -596,7 +660,7 @@ export class GameState {
   }
 
   /**
-   * Commits and settles all stored verandah cashews at the Evening Kanta Scale.
+   * Commits and settles all stored verandah/field cashews at the Evening Kanta Scale.
    */
   public settleEveningSale(): DaySaleSummary {
     const summary = this.previewEveningSale();
@@ -606,9 +670,12 @@ export class GameState {
     this.bucketCashews = [];
     this.pendingBucketCount = 0;
     this.matDryingCount = 0;
+    this.matWildDryingCount = 0;
     this.matDryElapsed = 0;
     this.crateWetCount = 0;
+    this.crateWildWetCount = 0;
     this.matDriedCount = 0;
+    this.matWildDriedCount = 0;
 
     this.balance += summary.totalEarnings;
     this.totalRupeesEarned += summary.totalEarnings;
@@ -659,7 +726,11 @@ export class GameState {
         endlessMode: this.endlessMode,
         tutorialCompleted: this.tutorialCompleted,
         tutorialStep: this.tutorialStep,
-        isMuted: this.isMuted
+        isMuted: this.isMuted,
+        activeZone: this.activeZone,
+        crateWildWetCount: this.crateWildWetCount,
+        matWildDryingCount: this.matWildDryingCount,
+        matWildDriedCount: this.matWildDriedCount
       };
       window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
       this.hasSavedGame = true;
@@ -715,6 +786,25 @@ export class GameState {
       if (typeof data.isMuted === 'boolean') {
         this.isMuted = data.isMuted;
       }
+      this.activeZone =
+        data.activeZone === 'courtyard' || data.activeZone === 'dongar'
+          ? data.activeZone
+          : 'courtyard';
+      this.crateWildWetCount =
+        typeof data.crateWildWetCount === 'number' && data.crateWildWetCount >= 0
+          ? data.crateWildWetCount
+          : 0;
+      this.matWildDryingCount =
+        typeof data.matWildDryingCount === 'number' && data.matWildDryingCount >= 0
+          ? data.matWildDryingCount
+          : 0;
+      this.matWildDriedCount =
+        typeof data.matWildDriedCount === 'number' && data.matWildDriedCount >= 0
+          ? data.matWildDriedCount
+          : 0;
+      if (this.crateWildWetCount > this.crateWetCount) this.crateWildWetCount = this.crateWetCount;
+      if (this.matWildDryingCount > this.matDryingCount) this.matWildDryingCount = this.matDryingCount;
+      if (this.matWildDriedCount > this.matDriedCount) this.matWildDriedCount = this.matDriedCount;
       if (!this.tutorialCompleted) {
         if (this.hasBambooStick) {
           this.tutorialStep = Math.max(this.tutorialStep, 5);
@@ -746,6 +836,7 @@ export class GameState {
       window.localStorage.removeItem(SAVE_STORAGE_KEY);
     } catch {}
     this.hasSavedGame = false;
+    this.activeZone = 'courtyard';
     this.day = 1;
     this.dayTime = 0;
     this.balance = 0;
@@ -755,9 +846,12 @@ export class GameState {
     this.bucketState = 'carried';
     this.placedBucketPos.set(0, 0, 0);
     this.crateWetCount = 0;
+    this.crateWildWetCount = 0;
     this.matDryingCount = 0;
+    this.matWildDryingCount = 0;
     this.matDryElapsed = 0;
     this.matDriedCount = 0;
+    this.matWildDriedCount = 0;
     this.skewered = [];
     this.isNailClogged = false;
     this.toolMode = 'nail';

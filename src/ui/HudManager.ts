@@ -3,12 +3,16 @@ import {
   CASHEWS_PER_KG,
   DaySaleSummary,
   DEMO_GOAL_RUPEES,
+  DONGAR_GOAL_RUPEES,
   DRIED_PRICE_PER_KG,
   GameState,
   GraphicsQuality,
   UPGRADES,
   UpgradeDef,
-  WET_PRICE_PER_KG
+  WET_PRICE_PER_KG,
+  WILD_DRIED_PRICE_PER_KG,
+  WILD_WET_PRICE_PER_KG,
+  ZoneId
 } from '../game/GameState';
 import { CrosshairContext } from '../player/FirstPersonController';
 
@@ -35,7 +39,8 @@ export interface HudActions {
   onReturnToTitle: () => void;
   onBuyUpgrade: (def: UpgradeDef) => boolean;
   onStartNextMorning: () => void;
-  onKeepPlayingEndless: () => void;
+  onTravelToDongar: () => void;
+  onStayInCourtyard: () => void;
   onStartFreshRun: () => void;
   onToggleMute: () => void;
   onCycleQuality: () => GraphicsQuality;
@@ -43,6 +48,7 @@ export interface HudActions {
   onDebugAddMoney: () => void;
   onDebugSkipSunset: () => void;
   onDebugRespawnOrchard: () => void;
+  onDebugToggleZone: () => void;
   onDebugResetSave: () => void;
 }
 
@@ -54,6 +60,10 @@ export class HudManager {
 
   private loadingScreenEl!: HTMLElement;
   private loadingFillEl!: HTMLElement;
+  private zoneTransitionEl!: HTMLElement;
+  private zoneTransitionKickerEl!: HTMLElement;
+  private zoneTransitionTitleEl!: HTMLElement;
+  private zoneTransitionSubEl!: HTMLElement;
   private titleOverlayEl!: HTMLElement;
   private titlePrimaryBtnEl!: HTMLButtonElement;
   private titleNewGameBtnEl!: HTMLButtonElement;
@@ -122,6 +132,7 @@ export class HudManager {
   private markerPulseTimer = 0;
   private debugVisible = false;
   private isResumingLock = false;
+  private isTransitioningZone = false;
   private readonly activePopups: { el: HTMLElement; remaining: number }[] = [];
   private howtoReturnTo: 'title' | 'pause' = 'title';
   private lastTutorialSignature = '';
@@ -191,6 +202,13 @@ export class HudManager {
         <div class="loading-bar-track">
           <div class="loading-bar-fill" id="loading-bar-fill"></div>
         </div>
+      </div>
+
+      <!-- Zone Travel Transition Card -->
+      <div class="zone-transition" id="zone-transition" aria-live="polite">
+        <div class="zone-transition-kicker" id="zone-transition-kicker">Village Trail</div>
+        <h2 class="zone-transition-title" id="zone-transition-title">Dongar Slope</h2>
+        <p class="zone-transition-sub" id="zone-transition-sub">Heading up the village trail to the Dongar Slope…</p>
       </div>
 
       <!-- Boxless Scenic Title Screen Overlay -->
@@ -294,6 +312,7 @@ export class HudManager {
         <button class="debug-btn" id="dbg-add-money">+ ₹500 Grant</button>
         <button class="debug-btn" id="dbg-sunset">Skip to Sunset</button>
         <button class="debug-btn" id="dbg-respawn">Respawn Orchard</button>
+        <button class="debug-btn" id="dbg-travel-zone">Travel: Courtyard / Dongar</button>
         <button class="debug-btn danger" id="dbg-reset-save">Reset Save</button>
       </div>
 
@@ -387,19 +406,24 @@ export class HudManager {
         </div>
       </div>
 
-      <!-- Demo Complete Modal -->
+      <!-- Milestone / Level 2 Unlock Modal -->
       <div class="modal-backdrop" id="modal-complete">
-        <div class="modal-card" style="max-width:480px">
+        <div class="modal-card" style="max-width:500px">
           <div class="modal-header">
             <div>
-              <h2 class="modal-title">Upper Terrace Unlocked</h2>
-              <p class="modal-subtitle">Ancestral Sawant Baug restored — the north terrace gate is open.</p>
+              <h2 class="modal-title">Dongar Slope Unlocked · Level 2</h2>
+              <p class="modal-subtitle">
+                The village trail is now open to the family's wild hillside cashew slope — home to <strong>2× value Wild <em>Dongar Kaju</em></strong> (₹160/kg wet · ₹360/kg dried).
+              </p>
             </div>
           </div>
           <div class="tally-grid" id="complete-stats-grid"></div>
-          <div class="modal-footer">
+          <div class="modal-footer" style="justify-content:space-between">
             <button class="secondary-btn" id="btn-fresh-run">Start Fresh Run</button>
-            <button class="primary-btn" id="btn-keep-endless">Keep Playing Endless</button>
+            <div style="display:flex;gap:10px">
+              <button class="secondary-btn" id="btn-stay-courtyard">Stay in Courtyard</button>
+              <button class="primary-btn" id="btn-travel-dongar">Travel to Dongar Slope</button>
+            </div>
           </div>
         </div>
       </div>
@@ -407,6 +431,10 @@ export class HudManager {
 
     this.loadingScreenEl = document.getElementById('loading-screen')!;
     this.loadingFillEl = document.getElementById('loading-bar-fill')!;
+    this.zoneTransitionEl = document.getElementById('zone-transition')!;
+    this.zoneTransitionKickerEl = document.getElementById('zone-transition-kicker')!;
+    this.zoneTransitionTitleEl = document.getElementById('zone-transition-title')!;
+    this.zoneTransitionSubEl = document.getElementById('zone-transition-sub')!;
     this.titleOverlayEl = document.getElementById('modal-title')!;
     this.titlePrimaryBtnEl = document.getElementById('btn-title-play') as HTMLButtonElement;
     this.titleNewGameBtnEl = document.getElementById('btn-title-new') as HTMLButtonElement;
@@ -541,10 +569,17 @@ export class HudManager {
       );
     });
 
-    document.getElementById('btn-keep-endless')!.addEventListener('click', () => {
+    document.getElementById('btn-travel-dongar')!.addEventListener('click', () => {
       void this.startOrResumeFromModal(
         () => this.actions.onResumeGame(),
-        () => this.actions.onKeepPlayingEndless()
+        () => this.actions.onTravelToDongar()
+      );
+    });
+
+    document.getElementById('btn-stay-courtyard')!.addEventListener('click', () => {
+      void this.startOrResumeFromModal(
+        () => this.actions.onResumeGame(),
+        () => this.actions.onStayInCourtyard()
       );
     });
 
@@ -568,9 +603,40 @@ export class HudManager {
     document.getElementById('dbg-respawn')!.addEventListener('click', () => {
       this.actions.onDebugRespawnOrchard();
     });
+    document.getElementById('dbg-travel-zone')!.addEventListener('click', () => {
+      this.actions.onDebugToggleZone();
+    });
     document.getElementById('dbg-reset-save')!.addEventListener('click', () => {
       this.actions.onDebugResetSave();
     });
+  }
+
+  public playZoneTransition(targetZone: ZoneId, onSwap: () => void): void {
+    if (this.isTransitioningZone) return;
+    this.isTransitioningZone = true;
+
+    if (targetZone === 'dongar') {
+      this.zoneTransitionKickerEl.textContent = 'Village Trail · Level 2';
+      this.zoneTransitionTitleEl.textContent = 'Dongar Slope';
+      this.zoneTransitionSubEl.textContent =
+        'Heading up the village trail to the Dongar Slope…';
+    } else {
+      this.zoneTransitionKickerEl.textContent = 'Village Trail · Level 1';
+      this.zoneTransitionTitleEl.textContent = 'Homestead Courtyard';
+      this.zoneTransitionSubEl.textContent = 'Returning to the Homestead Courtyard…';
+    }
+
+    this.zoneTransitionEl.classList.add('visible');
+
+    window.setTimeout(() => {
+      onSwap();
+      window.setTimeout(() => {
+        this.zoneTransitionEl.classList.remove('visible');
+        window.setTimeout(() => {
+          this.isTransitioningZone = false;
+        }, 200);
+      }, 300);
+    }, 200);
   }
 
   public finishLoading(): void {
@@ -789,29 +855,47 @@ export class HudManager {
     this.scaleTitleEl.textContent = `Evening Weighing · Day ${summary.day}`;
     this.scaleDaySubtitleEl.textContent = `${CASHEWS_PER_KG} cashews = 1 kg · Village Kanta Ledger`;
 
-    this.scaleTallyGridEl.innerHTML = `
+    const hasWildWet = summary.wildWetCount > 0;
+    const hasWildDried = summary.wildDriedCount > 0;
+
+    let rowsHtml = `
       <span class="tally-label">Wet Cashews (₹${WET_PRICE_PER_KG}/kg)</span>
       <span class="tally-val" id="tally-wet">0 nuts (0.0 kg) · ₹0</span>
 
       <span class="tally-label">Sun-Dried Cashews (₹${DRIED_PRICE_PER_KG}/kg)</span>
       <span class="tally-val" id="tally-dried">0 nuts (0.0 kg) · ₹0</span>
-
+    `;
+    if (hasWildWet) {
+      rowsHtml += `
+        <span class="tally-label">Wild <em>Dongar</em> Wet (₹${WILD_WET_PRICE_PER_KG}/kg)</span>
+        <span class="tally-val" id="tally-wild-wet">0 nuts (0.0 kg) · ₹0</span>
+      `;
+    }
+    if (hasWildDried) {
+      rowsHtml += `
+        <span class="tally-label">Wild <em>Dongar</em> Dried (₹${WILD_DRIED_PRICE_PER_KG}/kg)</span>
+        <span class="tally-val" id="tally-wild-dried">0 nuts (0.0 kg) · ₹0</span>
+      `;
+    }
+    rowsHtml += `
       <span class="tally-label">Total Harvest Weight</span>
       <span class="tally-val" id="tally-kg">0.0 kg</span>
 
       <span class="tally-label tally-total">Rupees Earned</span>
       <span class="tally-val tally-total" id="tally-total">₹0</span>
     `;
+    this.scaleTallyGridEl.innerHTML = rowsHtml;
 
     const notes: string[] = [];
     if (summary.unStoredCount > 0) {
       notes.push(
-        `Note: You still have ${summary.unStoredCount} cashew${summary.unStoredCount === 1 ? '' : 's'} in your bucket/nail — go back and dump them at the Verandah Crate to include them today.`
+        `Note: You still have ${summary.unStoredCount} cashew${summary.unStoredCount === 1 ? '' : 's'} in your bucket/nail — go back and dump them at the Crate to include them today.`
       );
     }
-    if (summary.unfinishedMatCount > 0) {
+    const totalUnfinished = summary.unfinishedMatCount + summary.wildUnfinishedMatCount;
+    if (totalUnfinished > 0) {
       notes.push(
-        `Includes ${summary.unfinishedMatCount} unfinished cashew${summary.unfinishedMatCount === 1 ? '' : 's'} from the drying mat at the wet rate (₹${WET_PRICE_PER_KG}/kg).`
+        `Includes ${totalUnfinished} unfinished cashew${totalUnfinished === 1 ? '' : 's'} from the drying mat settled at wet rate.`
       );
     }
 
@@ -829,7 +913,11 @@ export class HudManager {
     }
 
     const isNightEmpty =
-      summary.isNightfall && summary.wetCount === 0 && summary.driedCount === 0;
+      summary.isNightfall &&
+      summary.wetCount === 0 &&
+      summary.driedCount === 0 &&
+      summary.wildWetCount === 0 &&
+      summary.wildDriedCount === 0;
     this.scaleConfirmBtnEl.textContent = isNightEmpty
       ? 'Rest Until Morning'
       : 'Weigh & Start Next Morning';
@@ -844,19 +932,33 @@ export class HudManager {
 
       const wetN = Math.round(summary.wetCount * ease);
       const driedN = Math.round(summary.driedCount * ease);
+      const wildWetN = Math.round(summary.wildWetCount * ease);
+      const wildDriedN = Math.round(summary.wildDriedCount * ease);
       const wetKg = (summary.wetKg * ease).toFixed(1);
       const driedKg = (summary.driedKg * ease).toFixed(1);
+      const wildWetKg = (summary.wildWetKg * ease).toFixed(1);
+      const wildDriedKg = (summary.wildDriedKg * ease).toFixed(1);
       const totalKg = (summary.totalKg * ease).toFixed(1);
       const wetR = Math.round(summary.wetEarnings * ease);
       const driedR = Math.round(summary.driedEarnings * ease);
+      const wildWetR = Math.round(summary.wildWetEarnings * ease);
+      const wildDriedR = Math.round(summary.wildDriedEarnings * ease);
       const totalR = Math.round(summary.totalEarnings * ease);
 
       const wetEl = document.getElementById('tally-wet');
       const driedEl = document.getElementById('tally-dried');
+      const wildWetEl = document.getElementById('tally-wild-wet');
+      const wildDriedEl = document.getElementById('tally-wild-dried');
       const kgEl = document.getElementById('tally-kg');
       const totalEl = document.getElementById('tally-total');
       if (wetEl) wetEl.textContent = `${wetN} nuts (${wetKg} kg) · ₹${wetR.toLocaleString()}`;
       if (driedEl) driedEl.textContent = `${driedN} nuts (${driedKg} kg) · ₹${driedR.toLocaleString()}`;
+      if (wildWetEl) {
+        wildWetEl.textContent = `${wildWetN} nuts (${wildWetKg} kg) · ₹${wildWetR.toLocaleString()}`;
+      }
+      if (wildDriedEl) {
+        wildDriedEl.textContent = `${wildDriedN} nuts (${wildDriedKg} kg) · ₹${wildDriedR.toLocaleString()}`;
+      }
       if (kgEl) kgEl.textContent = `${totalKg} kg`;
       if (totalEl) totalEl.textContent = `₹${totalR.toLocaleString()}`;
 
@@ -963,7 +1065,8 @@ export class HudManager {
       }
     }
 
-    const dayText = `Day ${gameState.day} · ${gameState.timeOfDayLabel}`;
+    const zoneLabel = gameState.activeZone === 'dongar' ? 'Dongar Slope' : 'Homestead';
+    const dayText = `Day ${gameState.day} · ${gameState.timeOfDayLabel} · ${zoneLabel}`;
     if (dayText !== this.lastDayText) {
       this.lastDayText = dayText;
       this.dayLabelEl.textContent = dayText;
@@ -990,10 +1093,16 @@ export class HudManager {
     let goalVal: string;
     let goalClass: string;
     if (gameState.upperTerraceUnlocked) {
-      goalLabel = 'Upper Terrace';
-      goalVal = 'Restored ✓';
-      goalClass = 'goal-row ready';
-      goalPct = '100%';
+      goalLabel = 'Dongar Baug Goal';
+      if (gameState.balance >= DONGAR_GOAL_RUPEES) {
+        goalVal = `₹${DONGAR_GOAL_RUPEES.toLocaleString()} Reached ✓`;
+        goalClass = 'goal-row ready';
+        goalPct = '100%';
+      } else {
+        goalVal = `${this.lastBalanceStr} / ₹${DONGAR_GOAL_RUPEES.toLocaleString()}`;
+        goalClass = 'goal-row';
+        goalPct = `${Math.min(100, (gameState.balance / DONGAR_GOAL_RUPEES) * 100).toFixed(1)}%`;
+      }
     } else if (gameState.balance >= DEMO_GOAL_RUPEES) {
       goalLabel = 'North Terrace Gate';
       goalVal = 'Ready! [E]';
@@ -1022,7 +1131,10 @@ export class HudManager {
       this.goalRowEl.className = goalClass;
     }
 
-    let verandahText = `Crate: ${gameState.crateWetCount} wet`;
+    let verandahText =
+      gameState.crateWildWetCount > 0
+        ? `Crate: ${gameState.crateWetCount} wet (${gameState.crateWildWetCount} wild)`
+        : `Crate: ${gameState.crateWetCount} wet`;
     if (gameState.hasDryingMat) {
       if (gameState.matDryingCount > 0) {
         verandahText += gameState.isNightfall

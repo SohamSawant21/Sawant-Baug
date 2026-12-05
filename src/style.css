@@ -151,6 +151,50 @@ body,
   transition: width 0.2s ease;
 }
 
+/* Warm Konkan Paper Zone Travel Transition Card */
+.zone-transition {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(245, 239, 230, 0.96);
+  color: var(--ink-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.zone-transition.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.zone-transition-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--terracotta);
+}
+
+.zone-transition-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.zone-transition-sub {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+}
+
 /* Boxless Cinematic Title Screen */
 .title-overlay {
   position: fixed;

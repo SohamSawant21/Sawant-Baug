@@ -62,6 +62,8 @@ export class ToolViewModel {
   private readonly nutGeo: THREE.TubeGeometry;
   private readonly yellowMat: THREE.MeshStandardMaterial;
   private readonly redMat: THREE.MeshStandardMaterial;
+  private readonly wildYellowMat: THREE.MeshStandardMaterial;
+  private readonly wildRedMat: THREE.MeshStandardMaterial;
   private readonly nutMat: THREE.MeshStandardMaterial;
 
   private walkBobPhase = 0;
@@ -131,6 +133,8 @@ export class ToolViewModel {
 
     this.yellowMat = new THREE.MeshStandardMaterial({ color: 0xf2b705, roughness: 0.42 });
     this.redMat = new THREE.MeshStandardMaterial({ color: 0xd94826, roughness: 0.44 });
+    this.wildYellowMat = new THREE.MeshStandardMaterial({ color: 0xe89b1e, roughness: 0.38 });
+    this.wildRedMat = new THREE.MeshStandardMaterial({ color: 0xc92a1d, roughness: 0.4 });
     this.nutMat = new THREE.MeshStandardMaterial({ color: 0x5c4e45, roughness: 0.72 });
 
     this.buildBareHands();
@@ -729,7 +733,9 @@ export class ToolViewModel {
       this.hookGroup.visible = gameState.hasBranchHook;
       this.clogGroup.visible = gameState.isNailClogged;
 
-      const sig = gameState.skewered.map((s) => s.colorType[0]).join('');
+      const sig = gameState.skewered
+        .map((s) => `${s.colorType[0]}${s.isHeirloom ? 'w' : 's'}`)
+        .join('');
       if (sig !== this.lastSkewerSignature) {
         this.lastSkewerSignature = sig;
         this.rebuildSkeweredStack(gameState);
@@ -985,15 +991,27 @@ export class ToolViewModel {
       this.leftArmRoot.visible = this.leftHandLiftAlpha > 0.02;
       if (!this.leftArmRoot.visible) return;
 
-      const sig = gameState.bucketCashews.slice(0, 5).map((c) => c[0]).join('');
+      const sig = gameState.bucketCashews
+        .slice(0, 5)
+        .map((c) => `${c.colorType[0]}${c.isHeirloom ? 'w' : 's'}`)
+        .join('');
       if (sig !== this.lastHandfulSignature) {
         this.lastHandfulSignature = sig;
         for (let i = 0; i < this.leftHandCashewSlots.length; i++) {
           const slot = this.leftHandCashewSlots[i];
           if (i < gameState.carriedCashews) {
             slot.group.visible = true;
-            const col = gameState.bucketCashews[i] ?? 'yellow';
-            slot.bonda.material = col === 'yellow' ? this.yellowMat : this.redMat;
+            const item = gameState.bucketCashews[i];
+            const col = item?.colorType ?? 'yellow';
+            const isWild = item?.isHeirloom ?? false;
+            slot.group.scale.setScalar(isWild ? 0.56 : 0.48);
+            slot.bonda.material = isWild
+              ? col === 'yellow'
+                ? this.wildYellowMat
+                : this.wildRedMat
+              : col === 'yellow'
+                ? this.yellowMat
+                : this.redMat;
           } else {
             slot.group.visible = false;
           }
@@ -1118,10 +1136,20 @@ export class ToolViewModel {
 
     gameState.skewered.forEach((item, i) => {
       const g = new THREE.Group();
-      const b = new THREE.Mesh(this.bondaGeo, item.colorType === 'yellow' ? this.yellowMat : this.redMat);
+      const mat = item.isHeirloom
+        ? item.colorType === 'yellow'
+          ? this.wildYellowMat
+          : this.wildRedMat
+        : item.colorType === 'yellow'
+          ? this.yellowMat
+          : this.redMat;
+      const b = new THREE.Mesh(this.bondaGeo, mat);
       const n = new THREE.Mesh(this.nutGeo, this.nutMat);
       n.position.y = -0.05;
       g.add(b, n);
+      if (item.isHeirloom) {
+        g.scale.setScalar(1.16);
+      }
 
       g.rotation.set(Math.PI * 0.42, i * 0.9, 0.25);
       g.position.set(0, 0, -0.16 + i * spacing);

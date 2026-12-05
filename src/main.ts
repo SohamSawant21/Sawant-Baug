@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { SoundEngine } from './audio/SoundEngine';
 import { BucketManager } from './entities/BucketManager';
 import { CashewManager } from './entities/CashewManager';
-import { DAY_DURATION_SECONDS, DEMO_GOAL_RUPEES, GameState, UpgradeDef } from './game/GameState';
+import { DAY_DURATION_SECONDS, DEMO_GOAL_RUPEES, GameState, UpgradeDef, ZoneId } from './game/GameState';
 import { FirstPersonController } from './player/FirstPersonController';
 import { ToolViewModel } from './player/ToolViewModel';
 import { HudManager, ActiveModalType } from './ui/HudManager';
@@ -55,6 +55,35 @@ const canDumpAtStation = (stationPos: THREE.Vector3): boolean => {
   return dist <= 3.5;
 };
 
+const applyZoneImmediately = (zone: ZoneId, resetRuntime = true) => {
+  cashews.flushPendingToBucket();
+  if (gameState.hasBucket && gameState.bucketState === 'placed') {
+    buckets.pickupBucket(gameState);
+  }
+  gameState.activeZone = zone;
+  orchard.setActiveZone(zone);
+  cashews.setActiveZone(zone);
+  const pose = orchard.getSpawnPose(zone);
+  if (resetRuntime) {
+    controller.resetRuntimeState();
+  }
+  controller.setPose(pose.x, pose.z, pose.yaw, pose.pitch);
+  orchard.requestShadowUpdate();
+  needsStaticFrameRender = true;
+};
+
+const travelToZone = (targetZone: ZoneId) => {
+  hud.playZoneTransition(targetZone, () => {
+    applyZoneImmediately(targetZone, true);
+    gameState.save();
+    if (targetZone === 'dongar') {
+      hud.showToast('Arrived at Dongar Slope — Wild Dongar Kaju fetch 2× value!', 'good');
+    } else {
+      hud.showToast('Returned to Homestead Courtyard', 'good');
+    }
+  });
+};
+
 const handleInteract = (type: InteractableType) => {
   switch (type) {
     case 'crate': {
@@ -67,9 +96,9 @@ const handleInteract = (type: InteractableType) => {
         return;
       }
 
-      const pourColors = [
+      const pourItems = [
         ...gameState.bucketCashews,
-        ...gameState.skewered.map((s) => s.colorType)
+        ...gameState.skewered.map((s) => ({ colorType: s.colorType, isHeirloom: s.isHeirloom }))
       ];
       const prevStep = gameState.tutorialStep;
       const dumped = gameState.dumpToCrate();
@@ -80,11 +109,11 @@ const handleInteract = (type: InteractableType) => {
           cashews.spawnPourParticles(
             viewModel.getLeftHandWorldPosition(controller.camera),
             orchard.cratePos.clone().add(new THREE.Vector3(0, 0.78, 0)),
-            pourColors
+            pourItems
           );
           hud.spawnFloatingPopup(`+${dumped} Crate`, 'good');
           hud.showToast(
-            `Dumped ${dumped} cashews into Verandah Crate (${gameState.crateWetCount} stored)`,
+            `Dumped ${dumped} cashews into Harvest Crate (${gameState.crateWetCount} stored)`,
             'good'
           );
         } else {
@@ -94,18 +123,18 @@ const handleInteract = (type: InteractableType) => {
             cashews.spawnPourParticles(
               viewModel.getBasketWorldPosition(controller.camera),
               orchard.cratePos.clone().add(new THREE.Vector3(0, 0.78, 0)),
-              pourColors
+              pourItems
             );
           } else {
             buckets.triggerPourToward(orchard.cratePos, gameState.placedBucketPos);
             cashews.spawnPourParticles(
               buckets.getRimWorldPosition(gameState),
               orchard.cratePos.clone().add(new THREE.Vector3(0, 0.78, 0)),
-              pourColors
+              pourItems
             );
           }
           hud.spawnFloatingPopup(`+${dumped} Crate`, 'good');
-          hud.showToast(`Dumped ${dumped} cashews into Verandah Crate`, 'good');
+          hud.showToast(`Dumped ${dumped} cashews into Harvest Crate`, 'good');
         }
         if (!gameState.tutorialCompleted && prevStep <= 1 && gameState.tutorialStep === 2) {
           sound.playTutorialChime();
@@ -149,9 +178,9 @@ const handleInteract = (type: InteractableType) => {
         return;
       }
 
-      const pourColors = [
+      const pourItems = [
         ...gameState.bucketCashews,
-        ...gameState.skewered.map((s) => s.colorType)
+        ...gameState.skewered.map((s) => ({ colorType: s.colorType, isHeirloom: s.isHeirloom }))
       ];
       const dumped = gameState.dumpToMat();
       if (dumped > 0) {
@@ -161,7 +190,7 @@ const handleInteract = (type: InteractableType) => {
           cashews.spawnPourParticles(
             viewModel.getLeftHandWorldPosition(controller.camera),
             orchard.matPos.clone().add(new THREE.Vector3(0, 0.14, 0)),
-            pourColors
+            pourItems
           );
         } else {
           sound.playBucketPour(dumped);
@@ -170,14 +199,14 @@ const handleInteract = (type: InteractableType) => {
             cashews.spawnPourParticles(
               viewModel.getBasketWorldPosition(controller.camera),
               orchard.matPos.clone().add(new THREE.Vector3(0, 0.14, 0)),
-              pourColors
+              pourItems
             );
           } else {
             buckets.triggerPourToward(orchard.matPos, gameState.placedBucketPos);
             cashews.spawnPourParticles(
               buckets.getRimWorldPosition(gameState),
               orchard.matPos.clone().add(new THREE.Vector3(0, 0.14, 0)),
-              pourColors
+              pourItems
             );
           }
         }
@@ -215,12 +244,12 @@ const handleInteract = (type: InteractableType) => {
     }
     case 'terrace_gate': {
       if (gameState.upperTerraceUnlocked) {
-        hud.showToast('Upper Terrace Gate is open — keep harvesting in Endless Mode!', 'good');
+        travelToZone('dongar');
         return;
       }
       if (gameState.balance < DEMO_GOAL_RUPEES) {
         hud.showToast(
-          `Need ₹${DEMO_GOAL_RUPEES.toLocaleString()} to clear the Upper Terrace Gate (₹${gameState.balance} saved)`,
+          `Need ₹${DEMO_GOAL_RUPEES.toLocaleString()} to unlock the Dongar Slope trail (₹${gameState.balance} saved)`,
           'warn'
         );
         return;
@@ -231,6 +260,18 @@ const handleInteract = (type: InteractableType) => {
       hud.openDemoComplete(gameState);
       break;
     }
+    case 'travel_dongar': {
+      if (!gameState.upperTerraceUnlocked) {
+        hud.showToast(`Earn ₹${DEMO_GOAL_RUPEES.toLocaleString()} to unlock Dongar Slope`, 'warn');
+        return;
+      }
+      travelToZone('dongar');
+      break;
+    }
+    case 'travel_courtyard': {
+      travelToZone('courtyard');
+      break;
+    }
   }
 };
 
@@ -238,10 +279,16 @@ hud = new HudManager({
   onPlayGame: (startFresh: boolean) => {
     if (startFresh) {
       gameState.resetSave();
+      orchard.setActiveZone('courtyard');
+      cashews.setActiveZone('courtyard');
       cashews.respawnAll(gameState);
       controller.resetRuntimeState();
+    } else {
+      orchard.setActiveZone(gameState.activeZone);
+      cashews.setActiveZone(gameState.activeZone);
     }
-    controller.setPose(0, 11.2, 0, -0.12);
+    const spawn = orchard.getSpawnPose(gameState.activeZone);
+    controller.setPose(spawn.x, spawn.z, spawn.yaw, spawn.pitch);
     orchard.requestShadowUpdate();
     needsStaticFrameRender = true;
     return controller.requestLock();
@@ -249,6 +296,8 @@ hud = new HudManager({
   onResumeGame: () => controller.requestLock(),
   onReturnToTitle: () => {
     controller.releaseLock();
+    orchard.setActiveZone('courtyard');
+    cashews.setActiveZone('courtyard');
     hud.openTitleScreen(gameState);
   },
   onBuyUpgrade: (def: UpgradeDef) => {
@@ -289,16 +338,23 @@ hud = new HudManager({
       hud.showToast(`Day ${gameState.day} Morning — Fresh harvest awaits!`, 'good');
     }
   },
-  onKeepPlayingEndless: () => {
+  onTravelToDongar: () => {
+    gameState.enableEndlessMode();
+    travelToZone('dongar');
+  },
+  onStayInCourtyard: () => {
     gameState.enableEndlessMode();
     needsStaticFrameRender = true;
-    hud.showToast('Endless Orchard Mode active!', 'good');
+    hud.showToast('Dongar Slope unlocked! Use the North Gate trail signpost anytime.', 'good');
   },
   onStartFreshRun: () => {
     gameState.resetSave();
+    orchard.setActiveZone('courtyard');
+    cashews.setActiveZone('courtyard');
     cashews.respawnAll(gameState);
     controller.resetRuntimeState();
-    controller.setPose(0, 11.2, 0, -0.12);
+    const spawn = orchard.getSpawnPose('courtyard');
+    controller.setPose(spawn.x, spawn.z, spawn.yaw, spawn.pitch);
     orchard.requestShadowUpdate();
     needsStaticFrameRender = true;
     hud.showToast('Started fresh Day 1 harvest!', 'good');
@@ -347,13 +403,21 @@ hud = new HudManager({
     needsStaticFrameRender = true;
     hud.showToast('Dev: Orchard cashews respawned', 'good');
   },
+  onDebugToggleZone: () => {
+    const nextZone: ZoneId = gameState.activeZone === 'courtyard' ? 'dongar' : 'courtyard';
+    hud.closeDebugPanel();
+    travelToZone(nextZone);
+  },
   onDebugResetSave: () => {
     hud.closeDebugPanel();
     hud.closeModals();
     gameState.resetSave();
+    orchard.setActiveZone('courtyard');
+    cashews.setActiveZone('courtyard');
     cashews.respawnAll(gameState);
     controller.resetRuntimeState();
-    controller.setPose(0, 11.2, 0, -0.12);
+    const spawn = orchard.getSpawnPose('courtyard');
+    controller.setPose(spawn.x, spawn.z, spawn.yaw, spawn.pitch);
     orchard.requestShadowUpdate();
     needsStaticFrameRender = true;
     if (!controller.isLocked) {

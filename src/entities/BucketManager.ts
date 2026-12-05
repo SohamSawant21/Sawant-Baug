@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BucketTier, CashewColorType, GameState } from '../game/GameState';
+import { BucketTier, CashewItem, GameState } from '../game/GameState';
 import { OrchardScene } from '../world/OrchardScene';
 
 interface TierSpec {
@@ -117,6 +117,8 @@ export class BucketVisualRig {
   private readonly dummy = new THREE.Object3D();
   private readonly yellowColor = new THREE.Color(0xf2b705);
   private readonly redColor = new THREE.Color(0xd94826);
+  private readonly wildYellowColor = new THREE.Color(0xe89b1e);
+  private readonly wildRedColor = new THREE.Color(0xc92a1d);
 
   private activeTier: BucketTier = 'paint';
   private handleFoldAlpha = 0;
@@ -387,15 +389,20 @@ export class BucketVisualRig {
     this.setHandleFold(next);
   }
 
-  public syncCashewPile(tier: BucketTier, count: number, colors: CashewColorType[]): void {
+  public syncCashewPile(tier: BucketTier, count: number, items: CashewItem[]): void {
     if (this.activeTier !== tier) {
       this.setTier(tier);
       this.lastPileSignature = '';
     }
 
     const clampedCount = Math.min(MAX_PILE_INSTANCES, Math.max(0, count));
-    const colorTail = colors.length > 0 ? colors[colors.length - 1][0] : 'n';
-    const sig = `${tier}_${clampedCount}_${colors.length}_${colorTail}`;
+    let wildCount = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].isHeirloom) wildCount++;
+    }
+    const last = items.length > 0 ? items[items.length - 1] : null;
+    const colorTail = last ? `${last.colorType[0]}${last.isHeirloom ? 'w' : 's'}` : 'n';
+    const sig = `${tier}_${clampedCount}_${items.length}_${wildCount}_${colorTail}`;
     if (sig === this.lastPileSignature) return;
     this.lastPileSignature = sig;
 
@@ -420,18 +427,30 @@ export class BucketVisualRig {
       // Slight central crown when mound builds up
       const crown = (1 - radialFrac) * 0.025 * Math.min(1, clampedCount / (cap * 0.4));
 
+      const item = items[i];
+      const isWild = item?.isHeirloom ?? false;
+      const colType = item?.colorType ?? (i % 2 === 0 ? 'yellow' : 'red');
+
       this.dummy.position.set(x, layerY + crown, z);
       this.dummy.rotation.set(
         0.55 + Math.sin(i * 3.1) * 0.7,
         i * 1.45,
         Math.cos(i * 2.2) * 0.55
       );
-      this.dummy.scale.setScalar(spec.cashewScale);
+      this.dummy.scale.setScalar(spec.cashewScale * (isWild ? 1.15 : 1.0));
       this.dummy.updateMatrix();
       this.pileMesh.setMatrixAt(i, this.dummy.matrix);
 
-      const colType = colors[i] ?? (i % 2 === 0 ? 'yellow' : 'red');
-      this.pileMesh.setColorAt(i, colType === 'yellow' ? this.yellowColor : this.redColor);
+      this.pileMesh.setColorAt(
+        i,
+        isWild
+          ? colType === 'yellow'
+            ? this.wildYellowColor
+            : this.wildRedColor
+          : colType === 'yellow'
+            ? this.yellowColor
+            : this.redColor
+      );
     }
 
     this.pileMesh.instanceMatrix.needsUpdate = true;
@@ -444,6 +463,7 @@ export class BucketVisualRig {
 export class BucketManager {
   private readonly orchard: OrchardScene;
   private readonly placedGroup = new THREE.Group();
+  private readonly rigTiltGroup = new THREE.Group();
   private readonly rig = new BucketVisualRig(true);
   private readonly hitMesh: THREE.Mesh;
 
@@ -451,6 +471,10 @@ export class BucketManager {
   private ringMat: THREE.MeshBasicMaterial;
   private ringMesh: THREE.Mesh | null = null;
   private builtRingKey = '';
+
+  private readonly scratchUp = new THREE.Vector3(0, 1, 0);
+  private readonly scratchTiltTarget = new THREE.Vector3();
+  private readonly maxTiltRad = THREE.MathUtils.degToRad(14);
 
   private dropAnimTimer = 0;
   private bounceTimer = 0;
@@ -464,7 +488,8 @@ export class BucketManager {
     this.orchard = orchard;
 
     this.placedGroup.visible = false;
-    this.placedGroup.add(this.rig.root);
+    this.rigTiltGroup.add(this.rig.root);
+    this.placedGroup.add(this.rigTiltGroup);
 
     // Tier-scaled invisible raycast collider cylinder for picking up the placed bucket
     const hitGeo = new THREE.CylinderGeometry(1, 0.88, 1, 12);
@@ -509,6 +534,22 @@ export class BucketManager {
     );
   }
 
+  private applySlopeTilt(pos: THREE.Vector3): void {
+    const slope = this.orchard.getGroundSlope(pos.x, pos.z);
+    const angle = Math.acos(THREE.MathUtils.clamp(slope.normal.y, -1, 1));
+    if (angle <= 0.001) {
+      this.rigTiltGroup.quaternion.identity();
+      return;
+    }
+    if (angle <= this.maxTiltRad) {
+      this.rigTiltGroup.quaternion.setFromUnitVectors(this.scratchUp, slope.normal);
+      return;
+    }
+    const t = this.maxTiltRad / angle;
+    this.scratchTiltTarget.lerpVectors(this.scratchUp, slope.normal, t).normalize();
+    this.rigTiltGroup.quaternion.setFromUnitVectors(this.scratchUp, this.scratchTiltTarget);
+  }
+
   public placeBucket(
     playerPos: THREE.Vector3,
     forwardDir: THREE.Vector3,
@@ -534,6 +575,7 @@ export class BucketManager {
 
     this.placedGroup.visible = true;
     this.placedGroup.position.copy(resolved);
+    this.applySlopeTilt(resolved);
     this.restingYaw = Math.atan2(fwdXZ.x, fwdXZ.z);
     this.rig.root.rotation.set(0, this.restingYaw, 0);
     this.rig.setHandleFold(0.15);
@@ -569,6 +611,7 @@ export class BucketManager {
     if (!isPlaced) return;
 
     this.placedGroup.position.copy(gameState.placedBucketPos);
+    this.applySlopeTilt(gameState.placedBucketPos);
     this.syncHitboxSize(gameState.bucketTier);
     this.rig.syncCashewPile(gameState.bucketTier, gameState.bucketCount, gameState.bucketCashews);
 

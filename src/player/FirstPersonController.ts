@@ -222,7 +222,7 @@ export class FirstPersonController {
         if (distToBench <= 7.5) {
           this.callbacks.onQuickShop();
         } else {
-          this.callbacks.onToast('Move closer to the Verandah Workbench', 'warn');
+          this.callbacks.onToast('Move closer to the Workbench', 'warn');
         }
       } else if (e.code === 'KeyR') {
         if (this.gameState.isNailClogged) {
@@ -310,9 +310,13 @@ export class FirstPersonController {
     return this.viewModel.getBasketWorldPosition(this.camera);
   }
 
-  private handleCashewLandedInBucket(colorType: CashewColorType, fromBareHand: boolean): void {
+  private handleCashewLandedInBucket(
+    colorType: CashewColorType,
+    fromBareHand: boolean,
+    isHeirloom = false
+  ): void {
     const prevCount = this.gameState.bucketCount;
-    const added = this.gameState.commitCashewToBucket(colorType, true);
+    const added = this.gameState.commitCashewToBucket(colorType, true, isHeirloom);
     if (!added) return;
 
     const fillRatio = this.gameState.bucketCount / this.gameState.carryCapacity;
@@ -335,7 +339,7 @@ export class FirstPersonController {
       this.sound.playBucketFullChime();
       this.callbacks.onFloatingPopup('BUCKET FULL!', 'gold');
       this.callbacks.onToast(
-        `Bucket Full (${this.gameState.carryCapacity}/${this.gameState.carryCapacity})! Dump at Verandah`,
+        `Bucket Full (${this.gameState.carryCapacity}/${this.gameState.carryCapacity})! Dump at Crate`,
         'warn'
       );
     }
@@ -388,18 +392,18 @@ export class FirstPersonController {
     }
 
     const wasFullStack = this.gameState.skewered.length >= this.gameState.nailCapacity;
-    const colorsToFly = this.gameState.popSkeweredForFlight();
-    if (colorsToFly.length > 0) {
+    const itemsToFly = this.gameState.popSkeweredForFlight();
+    if (itemsToFly.length > 0) {
       this.viewModel.triggerFlick();
-      this.sound.playFlick(colorsToFly.length);
+      this.sound.playFlick(itemsToFly.length);
       this.fovOffset = wasFullStack ? 2.6 : 1.3;
-      this.callbacks.onFloatingPopup(`+${colorsToFly.length} Basket`, 'good');
+      this.callbacks.onFloatingPopup(`+${itemsToFly.length} Basket`, 'good');
 
       this.cashews.spawnFlickArc(
         this.viewModel.getTipWorldPosition(this.camera),
         () => this.getActiveBucketTargetPos(),
-        colorsToFly,
-        (col) => this.handleCashewLandedInBucket(col, false)
+        itemsToFly,
+        (col, isHeirloom) => this.handleCashewLandedInBucket(col, false, isHeirloom)
       );
 
       if (this.gameState.recordSkewerFlick()) {
@@ -465,14 +469,18 @@ export class FirstPersonController {
         if (!entity) return;
 
         const prevCount = this.gameState.bucketCount;
-        const added = this.gameState.commitCashewToBucket(entity.colorType, false);
+        const added = this.gameState.commitCashewToBucket(
+          entity.colorType,
+          false,
+          entity.isHeirloom
+        );
         if (!added) return;
 
-        this.cashews.spawnJuiceBurst(entity.group.position, entity.colorType);
-        this.sound.playPickBare();
+        this.cashews.spawnJuiceBurst(entity.group.position, entity.colorType, entity.isHeirloom);
+        this.sound.playPickBare(entity.isHeirloom);
         this.viewModel.onLeftHandCashewAdded();
         this.pitchKick = -0.012;
-        this.callbacks.onFloatingPopup('+1', 'good');
+        this.callbacks.onFloatingPopup(entity.isHeirloom ? '+1 Wild' : '+1', 'good');
 
         if (this.gameState.recordBarePick()) {
           this.callbacks.onTutorialStepComplete(false);
@@ -484,7 +492,7 @@ export class FirstPersonController {
         ) {
           this.sound.playBucketFullChime();
           this.callbacks.onFloatingPopup('HANDS FULL (5/5)', 'gold');
-          this.callbacks.onToast('Hands full (5/5) — Dump at Verandah Crate [E]', 'warn');
+          this.callbacks.onToast('Hands full (5/5) — Dump at Harvest Crate [E]', 'warn');
         }
         return;
       }
@@ -507,7 +515,7 @@ export class FirstPersonController {
       }
 
       if (this.gameState.remainingBucketSpace <= 0) {
-        this.callbacks.onToast('Bucket Full! Pick up [E]/[G] & dump at Verandah', 'warn');
+        this.callbacks.onToast('Bucket Full! Pick up [E]/[G] & dump at Crate', 'warn');
         return;
       }
 
@@ -516,14 +524,15 @@ export class FirstPersonController {
       if (!entity) return;
 
       this.gameState.reserveSingleBucketSlot();
-      this.cashews.spawnJuiceBurst(entity.group.position, entity.colorType);
-      this.sound.playPickBare();
+      this.cashews.spawnJuiceBurst(entity.group.position, entity.colorType, entity.isHeirloom);
+      this.sound.playPickBare(entity.isHeirloom);
       this.pitchKick = -0.012;
       this.cashews.spawnTossToBucket(
         entity.group.position,
         () => this.getActiveBucketTargetPos(),
         entity.colorType,
-        (col) => this.handleCashewLandedInBucket(col, true)
+        (col, isHeirloom) => this.handleCashewLandedInBucket(col, true, isHeirloom),
+        entity.isHeirloom
       );
       return;
     }
@@ -617,11 +626,14 @@ export class FirstPersonController {
     if (!removed) return;
 
     const stackIdx = this.gameState.skewered.length;
-    this.gameState.skewered.push({ colorType: removed.colorType });
+    this.gameState.skewered.push({
+      colorType: removed.colorType,
+      isHeirloom: removed.isHeirloom
+    });
     this.gameState.recordSkewer();
 
-    this.cashews.spawnJuiceBurst(removed.group.position, removed.colorType);
-    this.sound.playSkewerBonda(stackIdx);
+    this.cashews.spawnJuiceBurst(removed.group.position, removed.colorType, removed.isHeirloom);
+    this.sound.playSkewerBonda(stackIdx, removed.isHeirloom);
     this.hitStopTimer = 0.025;
     this.pitchKick = -0.021; // ~1.2° downward pitch dip + spring recovery
     this.callbacks.onHitFlash();
@@ -630,7 +642,7 @@ export class FirstPersonController {
     if (newCount >= this.gameState.nailCapacity) {
       this.callbacks.onFloatingPopup('FULL STACK!', 'gold');
     } else {
-      this.callbacks.onFloatingPopup(`${newCount}×`, 'gold');
+      this.callbacks.onFloatingPopup(removed.isHeirloom ? `${newCount}× Wild` : `${newCount}×`, 'gold');
     }
 
     const bucketTotal =
@@ -675,6 +687,7 @@ export class FirstPersonController {
     const effectiveMax = precomputedMaxDist ?? this.getMaxUnoccludedDistance(maxDistance);
     const targets = this.cashews.getNearbyRaycastTargets(
       this.camera.position.x,
+      this.camera.position.y,
       this.camera.position.z,
       effectiveMax
     );
@@ -699,7 +712,8 @@ export class FirstPersonController {
       this.orchard.workbenchPos,
       this.orchard.matPos,
       this.orchard.scalePos,
-      this.orchard.terraceGatePos
+      this.orchard.terraceGatePos,
+      this.orchard.travelSignPos
     ];
     for (let i = 0; i < stations.length; i++) {
       const s = stations[i];
@@ -817,6 +831,9 @@ export class FirstPersonController {
         return;
       }
 
+      const hoveredEntity = this.cashews.getEntityById(hit.cashewId);
+      const isWild = hoveredEntity?.isHeirloom ?? false;
+
       if (hit.part === 'bonda') {
         hoveredRipeCashewId = hit.cashewId;
       }
@@ -826,7 +843,7 @@ export class FirstPersonController {
           if (this.gameState.remainingBucketSpace <= 0) {
             this.currentContext = {
               kind: 'default',
-              hint: 'Hands full (5/5) — Dump at Verandah Crate [E]'
+              hint: 'Hands full (5/5) — Dump at Harvest Crate [E]'
             };
           } else if (!this.gameState.isCrouching) {
             this.currentContext = { kind: 'default', hint: '[Crouch to Pick]' };
@@ -835,7 +852,9 @@ export class FirstPersonController {
           } else {
             this.currentContext = {
               kind: 'bonda',
-              hint: `Pick Cashew (${this.gameState.bucketCount}/5)`
+              hint: isWild
+                ? `Wild Bonda (${this.gameState.bucketCount}/5)`
+                : `Pick Cashew (${this.gameState.bucketCount}/5)`
             };
           }
         } else if (!this.gameState.isCrouching) {
@@ -849,13 +868,13 @@ export class FirstPersonController {
         ) {
           this.currentContext = { kind: 'default', hint: 'Bucket too far — [E] Pick Up' };
         } else {
-          this.currentContext = { kind: 'bonda', hint: 'Pick Cashew' };
+          this.currentContext = { kind: 'bonda', hint: isWild ? 'Wild Bonda' : 'Pick Cashew' };
         }
       } else if (this.gameState.toolMode === 'nail') {
         if (hit.part === 'bonda') {
-          this.currentContext = { kind: 'bonda', hint: 'Skewer Bonda' };
+          this.currentContext = { kind: 'bonda', hint: isWild ? 'Wild Bonda' : 'Skewer Bonda' };
         } else if (hit.part === 'nut') {
-          this.currentContext = { kind: 'nut', hint: 'Hard Nut' };
+          this.currentContext = { kind: 'nut', hint: isWild ? 'Wild Nut' : 'Hard Nut' };
         } else {
           this.currentContext = { kind: 'rotten', hint: 'Rotten!' };
         }
@@ -913,13 +932,17 @@ export class FirstPersonController {
         return `Mat (${this.gameState.matDriedCount} dried)`;
       case 'scale':
         if (!this.gameState.isNightfall && this.gameState.sellableCashewsCount === 0) {
-          return '[E] Gate Scale (Nothing to weigh)';
+          return '[E] Kanta Scale (Nothing to weigh)';
         }
-        return this.gameState.isNightfall ? '[E] Gate Scale (Weigh / Rest)' : '[E] Evening Scale';
+        return this.gameState.isNightfall ? '[E] Kanta Scale (Weigh / Rest)' : '[E] Evening Scale';
       case 'terrace_gate':
-        if (this.gameState.upperTerraceUnlocked) return 'Upper Terrace Open';
-        if (this.gameState.balance >= DEMO_GOAL_RUPEES) return '[E] Unlock Upper Terrace';
-        return `Terrace Gate (₹${DEMO_GOAL_RUPEES.toLocaleString()})`;
+        if (this.gameState.upperTerraceUnlocked) return '[E] Travel to Dongar Slope';
+        if (this.gameState.balance >= DEMO_GOAL_RUPEES) return '[E] Unlock Dongar Slope';
+        return `North Gate (₹${DEMO_GOAL_RUPEES.toLocaleString()})`;
+      case 'travel_dongar':
+        return '[E] Travel to Dongar Slope';
+      case 'travel_courtyard':
+        return '[E] Return to Homestead Courtyard';
     }
   }
 
@@ -961,7 +984,27 @@ export class FirstPersonController {
       if (moveDir.lengthSq() > 0) {
         moveDir.normalize();
         const base = 4.6 * this.gameState.walkSpeedMultiplier;
-        const speed = this.gameState.isCrouching ? base * 0.5 : base;
+        let speed = this.gameState.isCrouching ? base * 0.5 : base;
+
+        // Uphill drag & gentle downhill momentum boost on Dongar hillside
+        const slope = this.orchard.getGroundSlope(
+          this.camera.position.x,
+          this.camera.position.z
+        );
+        const grade = moveDir.x * slope.dhdx + moveDir.z * slope.dhdz;
+        if (grade > 0.02) {
+          const steepFactor = THREE.MathUtils.clamp((grade - 0.02) / 0.42, 0, 1);
+          const carryLoad =
+            this.gameState.hasBucket && this.gameState.bucketState === 'carried'
+              ? this.gameState.bucketCount / Math.max(1, this.gameState.carryCapacity)
+              : 0;
+          const drag = steepFactor * (0.25 + carryLoad * 0.09);
+          speed *= Math.max(0.62, 1.0 - drag);
+        } else if (grade < -0.02) {
+          const downFactor = THREE.MathUtils.clamp((-grade - 0.02) / 0.42, 0, 1);
+          speed *= 1.0 + downFactor * 0.11;
+        }
+
         moveSpeed = speed;
 
         const nextX = this.camera.position.x + moveDir.x * speed * dt;
@@ -970,7 +1013,7 @@ export class FirstPersonController {
         this.camera.position.x = resolved.x;
         this.camera.position.z = resolved.z;
 
-        this.stepTimer -= dt * (this.gameState.isCrouching ? 0.72 : 1.0);
+        this.stepTimer -= dt * (this.gameState.isCrouching ? 0.72 : 1.0) * (speed / base);
         if (this.stepTimer <= 0) {
           this.sound.playFootstep(this.gameState.isCrouching);
           this.stepTimer = 0.42 / this.gameState.walkSpeedMultiplier;
@@ -981,9 +1024,9 @@ export class FirstPersonController {
     }
 
     const groundY =
-      this.camera.position.z < -26.5
+      this.orchard.activeZone === 'courtyard' && this.camera.position.z < -26.5
         ? 0.04
-        : this.orchard.getTerrainHeight(this.camera.position.x, this.camera.position.z);
+        : this.orchard.getGroundHeight(this.camera.position.x, this.camera.position.z);
     this.camera.position.y = groundY + this.eyeHeight;
     this.camera.updateMatrixWorld();
 
@@ -992,6 +1035,14 @@ export class FirstPersonController {
   }
 
   private clampPlayableBounds(nx: number, nz: number, prevZ: number): { x: number; z: number } {
+    if (this.orchard.activeZone === 'dongar') {
+      const b = this.orchard.getPlayableBounds('dongar');
+      return {
+        x: THREE.MathUtils.clamp(nx, b.minX, b.maxX),
+        z: THREE.MathUtils.clamp(nz, b.minZ, b.maxZ)
+      };
+    }
+
     if (!this.gameState.upperTerraceUnlocked) {
       return {
         x: THREE.MathUtils.clamp(nx, -24.8, 24.8),
@@ -1055,7 +1106,7 @@ export class FirstPersonController {
     for (const b of this.orchard.boxColliders) {
       pushBox(b);
     }
-    if (!this.gameState.upperTerraceUnlocked) {
+    if (this.orchard.activeZone === 'courtyard' && !this.gameState.upperTerraceUnlocked) {
       pushBox(this.orchard.terraceBarCollider);
     }
 
