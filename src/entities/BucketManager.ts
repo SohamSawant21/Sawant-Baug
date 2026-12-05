@@ -579,8 +579,12 @@ export class BucketManager {
     this.applySlopeTilt(resolved);
     this.restingYaw = Math.atan2(fwdXZ.x, fwdXZ.z);
     this.rig.root.rotation.set(0, this.restingYaw, 0);
+    this.rig.root.position.y = 0;
+    this.rig.root.scale.set(1, 1, 1);
     this.rig.setHandleFold(0.15);
     this.syncHitboxSize(gameState.bucketTier);
+    this.pourTimer = 0;
+    this.bounceTimer = 0;
     this.dropAnimTimer = 0.18;
     this.builtRingKey = '';
     this.rebuildRadiusRing(gameState.bucketTier, resolved);
@@ -591,6 +595,12 @@ export class BucketManager {
   public pickupBucket(gameState: GameState): void {
     gameState.bucketState = 'carried';
     this.placedGroup.visible = false;
+    this.pourTimer = 0;
+    this.bounceTimer = 0;
+    this.dropAnimTimer = 0;
+    this.rig.root.position.y = 0;
+    this.rig.root.rotation.set(0, this.restingYaw, 0);
+    this.rig.root.scale.set(1, 1, 1);
   }
 
   public onCashewLanded(): void {

@@ -245,6 +245,12 @@ export class OrchardScene {
     minZ: 15.4,
     maxZ: 16.2
   };
+  public readonly courtyardTravelSignCollider: ColliderCircle = {
+    x: 2.5,
+    z: -24.9,
+    radius: 0.32
+  };
+  public readonly dongarPulleyColliders: ColliderCircle[] = [];
 
   private readonly scratchDummy = new THREE.Object3D();
   private readonly scratchSunDir = new THREE.Vector3();
@@ -2078,11 +2084,6 @@ export class OrchardScene {
     this.courtyardTravelSignGroup.position.copy(this.currentZone.travelSignPos);
     this.courtyardTravelSignGroup.visible = false;
     this.currentZone.root.add(this.courtyardTravelSignGroup);
-    this.circleColliders.push({
-      x: this.currentZone.travelSignPos.x,
-      z: this.currentZone.travelSignPos.z,
-      radius: 0.32
-    });
 
     // Morning Mandi Chalkboard Slate beside Level 1 Gate Kanta (shown once Dongar is unlocked)
     this.initMandiChalkboardTexture();
@@ -3026,6 +3027,7 @@ export class OrchardScene {
 
     const geosA: THREE.BufferGeometry[] = [];
     const geosB: THREE.BufferGeometry[] = [];
+    const boulderProxyMat = new THREE.MeshBasicMaterial({ visible: false });
 
     clusterCoords.forEach(([cx, cz], idx) => {
       const baseY = this.getTerrainHeight(cx, cz);
@@ -3050,6 +3052,16 @@ export class OrchardScene {
         if ((idx + s) % 2 === 0) geosA.push(baked);
         else geosB.push(baked);
       }
+
+      const proxy = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.55, 1.05), boulderProxyMat);
+      proxy.position.set(cx, baseY + 0.16, cz);
+      proxy.castShadow = false;
+      proxy.receiveShadow = false;
+      proxy.matrixAutoUpdate = false;
+      proxy.updateMatrix();
+      proxy.matrixWorld.copy(proxy.matrix);
+      this.occluders.push(proxy);
+      this.occluderEntries.push({ mesh: proxy, x: cx, z: cz, radius: 0.85 });
 
       this.circleColliders.push({ x: cx, z: cz, radius: 0.62 });
     });
@@ -4222,6 +4234,7 @@ export class OrchardScene {
   private buildDongarRopePulley(): void {
     this.dongarPulleyGroup = new THREE.Group();
     this.dongarPulleyGroup.visible = false;
+    this.dongarPulleyColliders.length = 0;
 
     const timberMat = new THREE.MeshLambertMaterial({ color: 0x5c3a21 });
     const ironMat = new THREE.MeshLambertMaterial({ color: 0x3b3835 });
@@ -4280,7 +4293,7 @@ export class OrchardScene {
     topGroup.add(pulleyHit);
 
     this.interactables.push(topTimberMesh, topWheel, pulleyHit);
-    this.circleColliders.push({ x: topPos.x, z: topPos.z, radius: 0.65 });
+    this.dongarPulleyColliders.push({ x: topPos.x, z: topPos.z, radius: 0.65 });
     this.dongarPulleyGroup.add(topGroup);
 
     // 2. Base Receiving Post beside the Field Crate
@@ -4316,7 +4329,7 @@ export class OrchardScene {
     );
     brassBell.position.set(botPos.x + 0.42, 2.02, botPos.z);
     this.dongarPulleyGroup.add(brassBell);
-    this.circleColliders.push({ x: botPos.x, z: botPos.z, radius: 0.55 });
+    this.dongarPulleyColliders.push({ x: botPos.x, z: botPos.z, radius: 0.55 });
 
     // 3. Taut Gravity Cable with subtle catenary sag
     const cableStart = new THREE.Vector3(topPos.x, topPos.y + 2.32, topPos.z + 0.35);
@@ -4678,6 +4691,7 @@ export class OrchardScene {
     const extBoulderMatrices: THREE.Matrix4[] = [];
     const extBoulderColors: THREE.Color[] = [];
 
+    const boulderProxyMat = new THREE.MeshBasicMaterial({ visible: false });
     const addPlayableBoulderCluster = (
       cx: number,
       cz: number,
@@ -4708,6 +4722,19 @@ export class OrchardScene {
       }
       if (withCollider) {
         this.circleColliders.push({ x: cx, z: cz, radius: 0.72 * scale });
+        const cy = this.getDongarWorldHeight(cx, cz);
+        const proxy = new THREE.Mesh(
+          new THREE.BoxGeometry(1.42 * scale, 0.78 * scale, 1.28 * scale),
+          boulderProxyMat
+        );
+        proxy.position.set(cx, cy + 0.2 * scale, cz);
+        proxy.castShadow = false;
+        proxy.receiveShadow = false;
+        proxy.matrixAutoUpdate = false;
+        proxy.updateMatrix();
+        proxy.matrixWorld.copy(proxy.matrix);
+        this.occluders.push(proxy);
+        this.occluderEntries.push({ mesh: proxy, x: cx, z: cz, radius: 1.05 * scale });
       }
     };
 

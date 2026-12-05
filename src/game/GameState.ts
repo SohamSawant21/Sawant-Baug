@@ -230,8 +230,12 @@ interface SavedData {
   tutorialStep: number;
   isMuted?: boolean;
   activeZone?: ZoneId;
+  crateWetCount?: number;
   crateWildWetCount?: number;
+  matDryingCount?: number;
   matWildDryingCount?: number;
+  matDryElapsed?: number;
+  matDriedCount?: number;
   matWildDriedCount?: number;
   dongar_boots?: boolean;
   leaf_sweeper?: boolean;
@@ -243,6 +247,21 @@ interface SavedData {
   dailyMandiBonus?: MandiBonusId | null;
   pulleyCargoTotal?: number;
   pulleyCargoWild?: number;
+  niroPressingStandard?: number;
+  niroPressingWild?: number;
+  niroPressElapsed?: number;
+  niroReadyStandard?: number;
+  niroReadyWild?: number;
+  niroStoredStandard?: number;
+  niroStoredWild?: number;
+  roasterActiveStandard?: number;
+  roasterActiveWild?: number;
+  roasterElapsed?: number;
+  roasterReadyStandard?: number;
+  roasterReadyWild?: number;
+  roastedStoredStandard?: number;
+  roastedStoredWild?: number;
+  sweptLeafMoundIndices?: number[];
 }
 
 export interface SkeweredCashew {
@@ -346,6 +365,7 @@ export class GameState {
 
   public dailyMandiBonus: MandiBonusId | null = null;
   public dongarCompleted = false;
+  public sweptLeafMoundIndices: number[] = [];
 
   // Hillside Rope-Pulley Chute transit state
   public pulleyState: PulleyTransitState = 'idle';
@@ -754,6 +774,10 @@ export class GameState {
       }
     }
 
+    if (dryCompletedCount > 0 || niroCompletedCount > 0 || roasterCompletedCount > 0) {
+      this.save();
+    }
+
     return { dryCompletedCount, niroCompletedCount, roasterCompletedCount, sunsetJustReached };
   }
 
@@ -841,8 +865,8 @@ export class GameState {
     this.pendingBucketCount = 0;
     if (!this.tutorialCompleted && this.tutorialStep <= 1 && this.crateWetCount >= 15) {
       this.tutorialStep = 2;
-      this.save();
     }
+    this.save();
     return amount;
   }
 
@@ -877,6 +901,7 @@ export class GameState {
     this.bucketCount = 0;
     this.bucketCashews = [];
     this.pendingBucketCount = 0;
+    this.save();
     return amount;
   }
 
@@ -961,6 +986,15 @@ export class GameState {
     this.balance += amount;
     this.totalRupeesEarned += amount;
     this.save();
+  }
+
+  /** Records a swept Dongar dry-leaf mound index for the current day to prevent reload farming. */
+  public markLeafMoundSwept(spotIndex: number): void {
+    if (spotIndex < 0) return;
+    if (!this.sweptLeafMoundIndices.includes(spotIndex)) {
+      this.sweptLeafMoundIndices.push(spotIndex);
+      this.save();
+    }
   }
 
   public collectNiroReady(): { totalCashews: number; bottleCount: number } {
@@ -1269,6 +1303,7 @@ export class GameState {
     if (this.upperTerraceUnlocked) {
       this.rollDailyMandiBonus(true);
     }
+    this.sweptLeafMoundIndices = [];
     this.save();
   }
 
@@ -1287,6 +1322,16 @@ export class GameState {
     this.save();
   }
 
+  private readNonNegInt(value: unknown, fallback = 0): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0
+      ? Math.floor(value)
+      : fallback;
+  }
+
+  private readNonNegNum(value: unknown, fallback = 0): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+  }
+
   public save(): void {
     try {
       const payload: SavedData = {
@@ -1302,8 +1347,12 @@ export class GameState {
         tutorialStep: this.tutorialStep,
         isMuted: this.isMuted,
         activeZone: this.activeZone,
+        crateWetCount: this.crateWetCount,
         crateWildWetCount: this.crateWildWetCount,
+        matDryingCount: this.matDryingCount,
         matWildDryingCount: this.matWildDryingCount,
+        matDryElapsed: this.matDryElapsed,
+        matDriedCount: this.matDriedCount,
         matWildDriedCount: this.matWildDriedCount,
         dongar_boots: this.dongar_boots,
         leaf_sweeper: this.leaf_sweeper,
@@ -1314,7 +1363,22 @@ export class GameState {
         dongarCompleted: this.dongarCompleted,
         dailyMandiBonus: this.dailyMandiBonus,
         pulleyCargoTotal: this.pulleyCargoTotal,
-        pulleyCargoWild: this.pulleyCargoWild
+        pulleyCargoWild: this.pulleyCargoWild,
+        niroPressingStandard: this.niroPressingStandard,
+        niroPressingWild: this.niroPressingWild,
+        niroPressElapsed: this.niroPressElapsed,
+        niroReadyStandard: this.niroReadyStandard,
+        niroReadyWild: this.niroReadyWild,
+        niroStoredStandard: this.niroStoredStandard,
+        niroStoredWild: this.niroStoredWild,
+        roasterActiveStandard: this.roasterActiveStandard,
+        roasterActiveWild: this.roasterActiveWild,
+        roasterElapsed: this.roasterElapsed,
+        roasterReadyStandard: this.roasterReadyStandard,
+        roasterReadyWild: this.roasterReadyWild,
+        roastedStoredStandard: this.roastedStoredStandard,
+        roastedStoredWild: this.roastedStoredWild,
+        sweptLeafMoundIndices: [...this.sweptLeafMoundIndices]
       };
       window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
       this.hasSavedGame = true;
@@ -1374,18 +1438,25 @@ export class GameState {
         data.activeZone === 'courtyard' || data.activeZone === 'dongar'
           ? data.activeZone
           : 'courtyard';
-      this.crateWildWetCount =
-        typeof data.crateWildWetCount === 'number' && data.crateWildWetCount >= 0
-          ? data.crateWildWetCount
+      this.crateWetCount = this.readNonNegInt(data.crateWetCount);
+      this.crateWildWetCount = Math.min(
+        this.crateWetCount,
+        this.readNonNegInt(data.crateWildWetCount)
+      );
+      this.matDryingCount = this.readNonNegInt(data.matDryingCount);
+      this.matWildDryingCount = Math.min(
+        this.matDryingCount,
+        this.readNonNegInt(data.matWildDryingCount)
+      );
+      this.matDryElapsed =
+        this.matDryingCount > 0
+          ? Math.min(DRY_DURATION_SECONDS, this.readNonNegNum(data.matDryElapsed))
           : 0;
-      this.matWildDryingCount =
-        typeof data.matWildDryingCount === 'number' && data.matWildDryingCount >= 0
-          ? data.matWildDryingCount
-          : 0;
-      this.matWildDriedCount =
-        typeof data.matWildDriedCount === 'number' && data.matWildDriedCount >= 0
-          ? data.matWildDriedCount
-          : 0;
+      this.matDriedCount = this.readNonNegInt(data.matDriedCount);
+      this.matWildDriedCount = Math.min(
+        this.matDriedCount,
+        this.readNonNegInt(data.matWildDriedCount)
+      );
       this.dongar_boots = Boolean(data.dongar_boots) || this.unlocked.has('dongar_boots');
       this.leaf_sweeper = Boolean(data.leaf_sweeper) || this.unlocked.has('leaf_sweeper');
       this.catch_bunds = Boolean(data.catch_bunds) || this.unlocked.has('catch_bunds');
@@ -1399,6 +1470,38 @@ export class GameState {
       if (this.niro_press) this.unlocked.add('niro_press');
       if (this.drum_roaster) this.unlocked.add('drum_roaster');
 
+      this.niroPressingStandard = this.readNonNegInt(data.niroPressingStandard);
+      this.niroPressingWild = this.readNonNegInt(data.niroPressingWild);
+      this.niroPressElapsed =
+        this.niroActiveCount > 0
+          ? Math.min(NIRO_PRESS_DURATION_SECONDS, this.readNonNegNum(data.niroPressElapsed))
+          : 0;
+      this.niroReadyStandard = this.readNonNegInt(data.niroReadyStandard);
+      this.niroReadyWild = this.readNonNegInt(data.niroReadyWild);
+      this.niroStoredStandard = this.readNonNegInt(data.niroStoredStandard);
+      this.niroStoredWild = this.readNonNegInt(data.niroStoredWild);
+
+      this.roasterActiveStandard = this.readNonNegInt(data.roasterActiveStandard);
+      this.roasterActiveWild = this.readNonNegInt(data.roasterActiveWild);
+      this.roasterElapsed =
+        this.roasterActiveCount > 0
+          ? Math.min(ROASTER_DURATION_SECONDS, this.readNonNegNum(data.roasterElapsed))
+          : 0;
+      this.roasterReadyStandard = this.readNonNegInt(data.roasterReadyStandard);
+      this.roasterReadyWild = this.readNonNegInt(data.roasterReadyWild);
+      this.roastedStoredStandard = this.readNonNegInt(data.roastedStoredStandard);
+      this.roastedStoredWild = this.readNonNegInt(data.roastedStoredWild);
+
+      this.sweptLeafMoundIndices = Array.isArray(data.sweptLeafMoundIndices)
+        ? Array.from(
+            new Set(
+              data.sweptLeafMoundIndices.filter(
+                (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+              )
+            )
+          )
+        : [];
+
       this.dongarCompleted = Boolean(data.dongarCompleted);
       this.dailyMandiBonus =
         data.dailyMandiBonus && MANDI_BONUS_IDS.includes(data.dailyMandiBonus)
@@ -1409,14 +1512,8 @@ export class GameState {
       }
 
       // Credit any saved mid-zip pulley payload cleanly into the crate on reload
-      const savedPulleyTotal =
-        typeof data.pulleyCargoTotal === 'number' && data.pulleyCargoTotal > 0
-          ? data.pulleyCargoTotal
-          : 0;
-      const savedPulleyWild =
-        typeof data.pulleyCargoWild === 'number' && data.pulleyCargoWild > 0
-          ? Math.min(savedPulleyTotal, data.pulleyCargoWild)
-          : 0;
+      const savedPulleyTotal = this.readNonNegInt(data.pulleyCargoTotal);
+      const savedPulleyWild = Math.min(savedPulleyTotal, this.readNonNegInt(data.pulleyCargoWild));
       if (savedPulleyTotal > 0) {
         this.crateWetCount += savedPulleyTotal;
         this.crateWildWetCount += savedPulleyWild;
@@ -1506,6 +1603,7 @@ export class GameState {
     this.roastedStoredWild = 0;
     this.dailyMandiBonus = null;
     this.dongarCompleted = false;
+    this.sweptLeafMoundIndices = [];
     this.pulleyState = 'idle';
     this.pulleyProgress = 0;
     this.pulleyCargoTotal = 0;

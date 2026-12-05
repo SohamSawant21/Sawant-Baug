@@ -7,6 +7,7 @@ export type HitPart = 'bonda' | 'rotten' | 'nut' | 'leaf_mound' | 'kokum';
 
 export interface LeafMoundEntity {
   id: number;
+  spotIndex: number;
   mesh: THREE.Mesh;
   position: THREE.Vector3;
   nudgeTimer: number;
@@ -603,7 +604,9 @@ export class CashewManager {
     if (isWindyNight) {
       moundSpots.push([-5.6, -24.5], [5.4, -22.5]);
     }
+    const sweptSet = new Set(gameState?.sweptLeafMoundIndices ?? []);
     moundSpots.forEach(([mx, mz], idx) => {
+      if (sweptSet.has(idx)) return;
       this.spawnLeafMound(store, mx, mz, idx);
     });
   }
@@ -630,6 +633,7 @@ export class CashewManager {
     store.container.add(mesh);
     store.leafMounds.set(id, {
       id,
+      spotIndex: seed,
       mesh,
       position: mesh.position.clone(),
       nudgeTimer: 0,
@@ -643,10 +647,10 @@ export class CashewManager {
     mound.nudgeTimer = 0.25;
   }
 
-  public sweepLeafMound(id: number): { cashewsRevealed: number; kokumRevealed: number } {
+  public sweepLeafMound(id: number): { cashewsRevealed: number; kokumRevealed: number; spotIndex: number } {
     const store = this.currentStore;
     const mound = store.leafMounds.get(id);
-    if (!mound) return { cashewsRevealed: 0, kokumRevealed: 0 };
+    if (!mound) return { cashewsRevealed: 0, kokumRevealed: 0, spotIndex: -1 };
 
     const pos = mound.position.clone();
     store.container.remove(mound.mesh);
@@ -720,7 +724,7 @@ export class CashewManager {
       }
     }
 
-    return { cashewsRevealed: revealCount, kokumRevealed };
+    return { cashewsRevealed: revealCount, kokumRevealed, spotIndex: mound.spotIndex };
   }
 
   private spawnKokum(store: ZoneCashewStore, x: number, z: number): void {
@@ -1166,7 +1170,8 @@ export class CashewManager {
     dhdx: number,
     dhdz: number,
     gMag: number,
-    hasCatchBunds: boolean
+    hasCatchBunds: boolean,
+    hasRopePulley = false
   ): boolean {
     const bounds = this.orchard.getPlayableBounds('dongar');
     if (gMag > 0.14) {
@@ -1250,27 +1255,33 @@ export class CashewManager {
       entity.velocity.z = -Math.abs(entity.velocity.z) * 0.45;
     }
 
-    // Lightly bounce off tree trunk & boulder colliders
+    // Lightly bounce off tree trunk, boulder & active pulley post colliders
     const cRadius = 0.18;
-    for (const c of this.orchard.circleColliders) {
-      const dx = nx - c.x;
-      const dz = nz - c.z;
-      const minD = c.radius + cRadius;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minD * minD && dSq > 0.00001) {
-        const d = Math.sqrt(dSq);
-        const ux = dx / d;
-        const uz = dz / d;
-        nx = c.x + ux * minD;
-        nz = c.z + uz * minD;
-        const vDotN = entity.velocity.x * ux + entity.velocity.z * uz;
-        if (vDotN < 0) {
-          entity.velocity.x -= 1.45 * vDotN * ux;
-          entity.velocity.z -= 1.45 * vDotN * uz;
-          entity.velocity.x *= 0.72;
-          entity.velocity.z *= 0.72;
+    const bounceCircleColliders = (colliders: { x: number; z: number; radius: number }[]) => {
+      for (const c of colliders) {
+        const dx = nx - c.x;
+        const dz = nz - c.z;
+        const minD = c.radius + cRadius;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minD * minD && dSq > 0.00001) {
+          const d = Math.sqrt(dSq);
+          const ux = dx / d;
+          const uz = dz / d;
+          nx = c.x + ux * minD;
+          nz = c.z + uz * minD;
+          const vDotN = entity.velocity.x * ux + entity.velocity.z * uz;
+          if (vDotN < 0) {
+            entity.velocity.x -= 1.45 * vDotN * ux;
+            entity.velocity.z -= 1.45 * vDotN * uz;
+            entity.velocity.x *= 0.72;
+            entity.velocity.z *= 0.72;
+          }
         }
       }
+    };
+    bounceCircleColliders(this.orchard.circleColliders);
+    if (hasRopePulley) {
+      bounceCircleColliders(this.orchard.dongarPulleyColliders);
     }
 
     const restOffset = entity.isHeirloom ? 0.1 : 0.085;
@@ -1286,7 +1297,7 @@ export class CashewManager {
     return trappedByBund;
   }
 
-  public update(dt: number, hasCatchBunds = false): void {
+  public update(dt: number, hasCatchBunds = false, hasRopePulley = false): void {
     const store = this.currentStore;
     const bounds = this.orchard.getPlayableBounds(store.zone);
     const pad = 0.25;
@@ -1373,7 +1384,8 @@ export class CashewManager {
           slope.dhdx,
           slope.dhdz,
           gMag,
-          hasCatchBunds
+          hasCatchBunds,
+          hasRopePulley
         );
 
         const speed = Math.hypot(entity.velocity.x, entity.velocity.z);

@@ -565,6 +565,7 @@ export class HudManager {
     });
 
     window.addEventListener('keydown', (e) => {
+      if (this.isTransitioningZone) return;
       if (e.code !== 'Escape' || e.repeat) return;
       if (this.activeModal === 'shop' || this.activeModal === 'scale') {
         e.preventDefault();
@@ -650,6 +651,10 @@ export class HudManager {
     });
   }
 
+  public get isTransitioning(): boolean {
+    return this.isTransitioningZone;
+  }
+
   public playZoneTransition(targetZone: ZoneId, onSwap: () => void): void {
     if (this.isTransitioningZone) return;
     this.isTransitioningZone = true;
@@ -716,6 +721,7 @@ export class HudManager {
   }
 
   public openPauseMenu(cooldownNote = false): void {
+    if (this.isTransitioningZone) return;
     if (
       this.activeModal === 'title' ||
       this.activeModal === 'howto' ||

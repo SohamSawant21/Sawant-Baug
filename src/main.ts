@@ -478,6 +478,7 @@ hud = new HudManager({
       cashews.setActiveZone(gameState.activeZone, gameState);
     }
     orchard.syncMandiChalkboard(gameState);
+    orchard.update(0, gameState);
     const spawn = orchard.getSpawnPose(gameState.activeZone);
     controller.setPose(spawn.x, spawn.z, spawn.yaw, spawn.pitch);
     orchard.requestShadowUpdate();
@@ -487,8 +488,13 @@ hud = new HudManager({
   onResumeGame: () => controller.requestLock(),
   onReturnToTitle: () => {
     controller.releaseLock();
+    if (gameState.hasBucket && gameState.bucketState === 'placed') {
+      buckets.pickupBucket(gameState);
+    }
+    buckets.update(0, gameState);
     orchard.setActiveZone('courtyard');
     orchard.syncMandiChalkboard(gameState);
+    orchard.update(0, gameState);
     cashews.setActiveZone('courtyard', gameState);
     hud.openTitleScreen(gameState);
   },
@@ -648,11 +654,13 @@ controller = new FirstPersonController(
     onToast: (msg, tone) => hud.showToast(msg, tone),
     onFloatingPopup: (text, tone) => hud.spawnFloatingPopup(text, tone),
     onToggleDebug: () => {
+      if (hud.isTransitioning) return;
       if (hud.activeModal === null || hud.activeModal === 'pause') {
         hud.toggleDebugPanel();
       }
     },
     onPointerLockChange: (locked) => {
+      if (hud.isTransitioning) return;
       if (!locked && hud.activeModal === null) {
         hud.openPauseMenu();
       } else if (locked && hud.activeModal === 'pause') {
@@ -669,7 +677,8 @@ controller = new FirstPersonController(
       }
     },
     onPulseBucketMarker: () => hud.pulseBucketMarker(),
-    isGameplayActive: () => hud.activeModal === null,
+    isGameplayActive: () => hud.activeModal === null && !hud.isTransitioning,
+    isTransitioning: () => hud.isTransitioning,
     onBalanceEarned: () => {
       triggerLevel2CompleteIfReady();
     }
@@ -819,7 +828,7 @@ function animate(now: number): void {
     needsStaticFrameRender = true;
     moveSpeed = controller.update(rawDt);
     orchard.update(rawDt, gameState);
-    cashews.update(rawDt, gameState.hasCatchBunds);
+    cashews.update(rawDt, gameState.hasCatchBunds, gameState.hasRopePulley);
     buckets.update(rawDt, gameState);
     viewModel.update(rawDt, moveSpeed, gameState);
 

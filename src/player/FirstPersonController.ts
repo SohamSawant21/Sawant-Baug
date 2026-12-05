@@ -22,6 +22,7 @@ export interface ControllerCallbacks {
   onTutorialStepComplete: (finishedAll: boolean) => void;
   onPulseBucketMarker: () => void;
   isGameplayActive: () => boolean;
+  isTransitioning?: () => boolean;
   onBalanceEarned?: () => void;
 }
 
@@ -178,6 +179,9 @@ export class FirstPersonController {
 
     this.viewModel.triggerLeafSweep();
     const res = this.cashews.sweepLeafMound(moundId);
+    if (res.spotIndex >= 0) {
+      this.gameState.markLeafMoundSwept(res.spotIndex);
+    }
     this.sound.playLeafSweep();
     this.pitchKick = -0.015;
     this.rollKick = 0.022;
@@ -239,6 +243,8 @@ export class FirstPersonController {
     });
 
     window.addEventListener('keydown', (e) => {
+      if (this.callbacks.isTransitioning?.()) return;
+
       if (e.code === 'KeyP' && e.shiftKey && !e.repeat) {
         this.callbacks.onToggleDebug();
         return;
@@ -758,12 +764,40 @@ export class FirstPersonController {
         this.scratchOccluders.push(e.mesh);
       }
     }
-    if (this.scratchOccluders.length === 0) return maxDistance;
 
     this.raycaster.setFromCamera(this.centerNDC, this.camera);
-    this.raycaster.far = maxDistance;
-    const occHits = this.raycaster.intersectObjects(this.scratchOccluders, false);
-    return occHits.length > 0 ? occHits[0].distance : maxDistance;
+    let maxDist = maxDistance;
+    if (this.scratchOccluders.length > 0) {
+      this.raycaster.far = maxDistance;
+      const occHits = this.raycaster.intersectObjects(this.scratchOccluders, false);
+      if (occHits.length > 0) {
+        maxDist = occHits[0].distance;
+      }
+    }
+
+    // Step-sample Dongar hillside surface along the short ray to block picking through hill crests
+    if (this.orchard.activeZone === 'dongar' && maxDist > 0.35) {
+      const ray = this.raycaster.ray;
+      const ox = ray.origin.x;
+      const oy = ray.origin.y;
+      const oz = ray.origin.z;
+      const dx = ray.direction.x;
+      const dy = ray.direction.y;
+      const dz = ray.direction.z;
+      const step = 0.25;
+      for (let d = 0.35; d <= maxDist; d += step) {
+        const rx = ox + dx * d;
+        const ry = oy + dy * d;
+        const rz = oz + dz * d;
+        const gy = this.orchard.getDongarHeight(rx, rz);
+        if (ry < gy - 0.14) {
+          maxDist = d;
+          break;
+        }
+      }
+    }
+
+    return maxDist;
   }
 
   private raycastCashew(
@@ -866,6 +900,7 @@ export class FirstPersonController {
         if (t === 'rope_pulley' && !this.gameState.hasRopePulley) continue;
         if (t === 'niro_press' && !this.gameState.hasNiroPress) continue;
         if (t === 'drum_roaster' && !this.gameState.hasDrumRoaster) continue;
+        if (t === 'travel_dongar' && !this.gameState.upperTerraceUnlocked) continue;
         if (
           t === 'mandi_board' &&
           !this.gameState.upperTerraceUnlocked &&
@@ -1270,7 +1305,7 @@ export class FirstPersonController {
     let { x, z } = this.clampPlayableBounds(nx, nz, prevZ);
     const playerRadius = 0.42;
 
-    for (const c of this.orchard.circleColliders) {
+    const pushCircle = (c: { x: number; z: number; radius: number }) => {
       const dx = x - c.x;
       const dz = z - c.z;
       const minD = c.radius + playerRadius;
@@ -1280,6 +1315,18 @@ export class FirstPersonController {
         const push = (minD - d) / d;
         x += dx * push;
         z += dz * push;
+      }
+    };
+
+    for (const c of this.orchard.circleColliders) {
+      pushCircle(c);
+    }
+    if (this.orchard.activeZone === 'courtyard' && this.gameState.upperTerraceUnlocked) {
+      pushCircle(this.orchard.courtyardTravelSignCollider);
+    }
+    if (this.orchard.activeZone === 'dongar' && this.gameState.hasRopePulley) {
+      for (const c of this.orchard.dongarPulleyColliders) {
+        pushCircle(c);
       }
     }
 
