@@ -1098,7 +1098,8 @@ export class FirstPersonController {
       case 'travel_courtyard':
         return '[E] Return to Homestead Courtyard';
       case 'rope_pulley':
-        if (this.gameState.pulleyState === 'zipping') return 'Pulley Crate Zipping Downhill...';
+        if (this.gameState.pulleyState === 'loading') return 'Loading Pulley Crate...';
+        if (this.gameState.pulleyState === 'descending') return 'Pulley Crate Zipping Downhill...';
         if (this.gameState.pulleyState === 'returning') return 'Pulley Crate Returning...';
         if (hasHarvest) {
           if (

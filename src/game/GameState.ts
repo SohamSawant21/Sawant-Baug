@@ -170,7 +170,7 @@ export const WILD_KOKUM_VALUE = 35;
 export const DEMO_GOAL_RUPEES = 1500;
 export const DONGAR_GOAL_RUPEES = 6500;
 
-export type PulleyTransitState = 'idle' | 'zipping' | 'returning';
+export type PulleyTransitState = 'idle' | 'loading' | 'descending' | 'returning';
 export type MandiBonusId = 'niro_demand' | 'roasted_festival' | 'dried_export' | 'windy_night';
 
 export interface MandiBonusDef {
@@ -909,7 +909,7 @@ export class GameState {
     this.pulleyCargoTotal = totalCount;
     this.pulleyCargoWild = wildCount;
     this.pulleyCargoItems = items;
-    this.pulleyState = 'zipping';
+    this.pulleyState = 'loading';
     this.pulleyProgress = 0;
 
     this.bucketCount = 0;

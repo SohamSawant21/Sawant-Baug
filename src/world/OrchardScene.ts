@@ -2086,7 +2086,7 @@ export class OrchardScene {
 
     // Morning Mandi Chalkboard Slate beside Level 1 Gate Kanta (shown once Dongar is unlocked)
     this.initMandiChalkboardTexture();
-    this.courtyardMandiBoardGroup = this.createMandiChalkboardMesh(-0.52);
+    this.courtyardMandiBoardGroup = this.createMandiChalkboardMesh(-0.52 + Math.PI);
     this.courtyardMandiBoardGroup.position.copy(this.currentZone.mandiBoardPos);
     this.courtyardMandiBoardGroup.visible = false;
     this.currentZone.root.add(this.courtyardMandiBoardGroup);
@@ -2113,7 +2113,8 @@ export class OrchardScene {
       roughness: 0.78
     });
     const plank = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.44, 0.08), signMat);
-    plank.position.set(0, 1.56, 0);
+    // Offset plank onto front face of post (half post depth ~0.085 + half plank 0.04 + 0.01 clearance)
+    plank.position.set(0, 1.56, 0.135);
     plank.castShadow = true;
     plank.userData.interactable = interactType;
     group.add(plank);
@@ -2121,7 +2122,7 @@ export class OrchardScene {
     const pointer = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.34, 4), postMat);
     pointer.rotation.z = -Math.PI / 2;
     pointer.rotation.x = Math.PI / 4;
-    pointer.position.set(0.88, 1.56, 0);
+    pointer.position.set(0.88, 1.56, 0.135);
     pointer.userData.interactable = interactType;
     group.add(pointer);
 
@@ -3620,7 +3621,7 @@ export class OrchardScene {
     this.buildDongarNiroPress();
     this.buildDongarDrumRoaster();
     this.buildDongarMandiCart();
-    this.dongarMandiBoardGroup = this.createMandiChalkboardMesh(-0.28);
+    this.dongarMandiBoardGroup = this.createMandiChalkboardMesh(-0.28 + Math.PI);
     this.dongarMandiBoardGroup.position.copy(this.currentZone.mandiBoardPos);
     this.dongarMandiBoardGroup.visible = false;
     this.currentZone.root.add(this.dongarMandiBoardGroup);
@@ -3640,41 +3641,43 @@ export class OrchardScene {
 
   private drawChalkboardCanvas(day: number, bonusId: MandiBonusId | null): void {
     const ctx = this.mandiBoardCanvas.getContext('2d')!;
+    const maxTextWidth = 428; // Generous 42px inner padding on each side
+
     ctx.fillStyle = '#252A26';
     ctx.fillRect(0, 0, 512, 256);
 
     ctx.fillStyle = 'rgba(245, 239, 230, 0.035)';
-    ctx.fillRect(16, 16, 480, 224);
+    ctx.fillRect(18, 18, 476, 220);
 
     ctx.strokeStyle = 'rgba(245, 239, 230, 0.32)';
     ctx.lineWidth = 3;
-    ctx.strokeRect(14, 14, 484, 228);
+    ctx.strokeRect(16, 16, 480, 224);
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#D89C3C';
-    ctx.font = '600 22px "DM Sans", "Segoe UI", sans-serif';
-    ctx.fillText(`SAWANT BAUG MANDI · DAY ${day}`, 256, 56);
+    ctx.font = '600 20px "DM Sans", "Segoe UI", sans-serif';
+    ctx.fillText(`SAWANT BAUG MANDI · DAY ${day}`, 256, 56, maxTextWidth);
 
     ctx.strokeStyle = 'rgba(216, 156, 60, 0.45)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(70, 74);
-    ctx.lineTo(442, 74);
+    ctx.moveTo(64, 74);
+    ctx.lineTo(448, 74);
     ctx.stroke();
 
     ctx.fillStyle = '#F5EFE6';
-    ctx.font = 'bold 30px Georgia, serif';
+    ctx.font = 'bold 25px Georgia, serif';
     const headline = bonusId ? MANDI_BONUSES[bonusId].chalkboardLine : 'Standard Konkan Mandi Rates';
-    ctx.fillText(headline, 256, 134);
+    ctx.fillText(headline, 256, 134, maxTextWidth);
 
     ctx.fillStyle = 'rgba(245, 239, 230, 0.78)';
-    ctx.font = '500 20px "DM Sans", "Segoe UI", sans-serif';
+    ctx.font = '500 18px "DM Sans", "Segoe UI", sans-serif';
     const subline = bonusId
       ? bonusId === 'windy_night'
         ? 'Extra Wild Dongar Kaju & Leaf Mounds Today'
         : 'Bonus applies automatically at Evening Kanta'
       : 'Collect Wet, Dried, Niro & Roasted Kaju';
-    ctx.fillText(subline, 256, 190);
+    ctx.fillText(subline, 256, 190, maxTextWidth);
 
     this.mandiBoardTex.needsUpdate = true;
   }
@@ -3694,6 +3697,7 @@ export class OrchardScene {
     if (showBoard && this.mandiBoardCanvas) {
       this.drawChalkboardCanvas(gameState.day, gameState.dailyMandiBonus);
     }
+    this.requestShadowUpdate();
   }
 
   private createMandiChalkboardMesh(yaw: number): THREE.Group {
@@ -4044,20 +4048,67 @@ export class OrchardScene {
   private buildDongarCatchBunds(): void {
     this.dongarCatchBundsGroup = new THREE.Group();
     this.dongarCatchBundsGroup.visible = false;
+    this.catchBundSegments.length = 0;
 
     const stakeMat = new THREE.MeshLambertMaterial({ color: 0x5d3d24 });
     const weaveMat = new THREE.MeshLambertMaterial({ color: 0xb58d4b });
     const stakeGeos: THREE.BufferGeometry[] = [];
     const weaveGeos: THREE.BufferGeometry[] = [];
 
-    // 5 curved low bamboo catch-bunds across the 2 rain gullies & mid-slope drop
-    const bundDefs: { cx: number; cz: number; width: number; yaw: number; curveSag: number }[] = [
-      { cx: -6.8, cz: -19.5, width: 5.2, yaw: 0.08, curveSag: 0.65 },
-      { cx: -6.4, cz: -4.5, width: 5.8, yaw: -0.06, curveSag: 0.72 },
-      { cx: 6.4, cz: -20.5, width: 5.2, yaw: -0.08, curveSag: 0.65 },
-      { cx: 6.0, cz: -5.0, width: 5.8, yaw: 0.06, curveSag: 0.72 },
-      { cx: 0.2, cz: -13.0, width: 4.8, yaw: 0.0, curveSag: 0.58 }
-    ];
+    // Curved low bamboo catch-bunds downhill of most Dongar trees,
+    // intentionally skipping 4 lower-edge / central walkway trees (indices 1, 2, 3, 6).
+    const skippedTreeIndices = new Set([1, 2, 3, 6]);
+    const bundDefs: {
+      cx: number;
+      cz: number;
+      width: number;
+      yaw: number;
+      curveSag: number;
+      downX: number;
+      downZ: number;
+    }[] = [];
+
+    const trees = this.dongarData.trees;
+    trees.forEach((tree, idx) => {
+      if (skippedTreeIndices.has(idx)) return;
+      const tx = tree.position.x;
+      const tz = tree.position.z;
+      const slope = this.getDongarSlope(tx, tz);
+      const rawDx = -slope.dhdx;
+      const rawDz = -slope.dhdz;
+      const rawLen = Math.hypot(rawDx, rawDz);
+      const downX = rawLen > 0.04 ? rawDx / rawLen : 0;
+      const downZ = rawLen > 0.04 ? rawDz / rawLen : 1;
+
+      const distDown = 3.35 + (idx % 3) * 0.35; // 3.35m..4.05m downhill from trunk
+      let cx = THREE.MathUtils.clamp(tx + downX * distDown, -18.8, 18.8);
+      let cz = THREE.MathUtils.clamp(tz + downZ * distDown, -32.8, 9.6);
+
+      // Gently nudge sideways/uphill if center falls right onto a boulder/outcrop collider
+      for (const c of this.dongarData.circleColliders) {
+        const dx = cx - c.x;
+        const dz = cz - c.z;
+        const minClear = c.radius + 1.1;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minClear * minClear && dSq > 0.0001) {
+          const d = Math.sqrt(dSq);
+          cx = THREE.MathUtils.clamp(c.x + (dx / d) * minClear, -18.8, 18.8);
+          cz = THREE.MathUtils.clamp(c.z + (dz / d) * minClear, -32.8, 9.6);
+        }
+      }
+
+      const yaw = Math.atan2(-downX, downZ);
+      const width = 3.95 + (idx % 3) * 0.35;
+      bundDefs.push({
+        cx,
+        cz,
+        width,
+        yaw,
+        curveSag: 0.62,
+        downX,
+        downZ
+      });
+    });
 
     const lookAtVec = new THREE.Vector3();
     for (const def of bundDefs) {
@@ -4069,19 +4120,19 @@ export class OrchardScene {
       for (let i = 0; i <= segCount; i++) {
         const u = i / segCount - 0.5; // -0.5..0.5
         const lx = u * def.width;
-        // Bow slightly downhill in the middle (+z) to funnel & pocket rolling nuts
+        // Bow slightly downhill in the middle (+lz) to funnel & pocket rolling nuts
         const lz = (1 - 4 * u * u) * def.curveSag;
         const wx = def.cx + lx * cosY - lz * sinY;
         const wz = def.cz + lx * sinY + lz * cosY;
         pts.push({ x: wx, z: wz });
       }
 
-      // Vertical wooden stakes seated -0.45m below ground at each node
+      // Vertical wooden stakes seated firmly below ground at each node
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
         const gy = this.getDongarWorldHeight(p.x, p.z);
-        const stakeH = 0.88;
-        this.scratchDummy.position.set(p.x, gy - 0.45 + stakeH * 0.5, p.z);
+        const stakeH = 0.9;
+        this.scratchDummy.position.set(p.x, gy - 0.5 + stakeH * 0.5, p.z);
         this.scratchDummy.rotation.set(0, 0, 0);
         this.scratchDummy.scale.set(1, 1, 1);
         this.scratchDummy.updateMatrix();
@@ -4094,7 +4145,7 @@ export class OrchardScene {
         );
       }
 
-      // Horizontal woven bamboo rails & physics interception segments
+      // Horizontal woven bamboo rails & uphill-facing physics interception segments
       for (let i = 0; i < segCount; i++) {
         const a = pts[i];
         const b = pts[i + 1];
@@ -4102,12 +4153,12 @@ export class OrchardScene {
         const yb = this.getDongarWorldHeight(b.x, b.z);
         const segLen = Math.hypot(b.x - a.x, b.z - a.z);
 
-        // Uphill normal (pointing roughly -Z)
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         let nx = dz / (segLen || 1);
         let nz = -dx / (segLen || 1);
-        if (nz > 0) {
+        // Ensure normal always faces directly uphill (opposite local downhill vector)
+        if (nx * def.downX + nz * def.downZ > 0) {
           nx = -nx;
           nz = -nz;
         }
@@ -5386,11 +5437,11 @@ export class OrchardScene {
     this.interactables.push(hookRod, beam, scaleLantern);
     this.circleColliders.push({ x: this.scalePos.x, z: this.scalePos.z, radius: 0.62 });
 
-    // 5. Return Trail Signpost
+    // 5. Return Trail Signpost (rotated so front text faces player clearing)
     const returnSign = this.createTrailSignpost(
       '← Homestead Courtyard',
       'travel_courtyard',
-      -0.45
+      -2.0
     );
     returnSign.position.copy(this.travelSignPos);
     this.currentZone.root.add(returnSign);
@@ -5795,14 +5846,27 @@ export class OrchardScene {
       }
       if (wantPulley && this.pulleyCurve && this.pulleyCartGroup) {
         let curveT = 0.02;
-        if (gameState.pulleyState === 'zipping') {
+        if (gameState.pulleyState === 'loading') {
+          curveT = 0.02;
+          const children = this.pulleyCartCashewGroup.children;
+          const fillAlpha = THREE.MathUtils.clamp((gameState.pulleyProgress - 0.12) / 0.8, 0, 1);
+          const shownCount = Math.ceil(fillAlpha * children.length);
+          this.pulleyCartCashewGroup.visible = shownCount > 0;
+          for (let i = 0; i < children.length; i++) {
+            children[i].visible = i < shownCount;
+          }
+        } else if (gameState.pulleyState === 'descending') {
           curveT = THREE.MathUtils.lerp(0.02, 0.98, gameState.pulleyProgress);
+          this.pulleyCartCashewGroup.visible = true;
+          for (const ch of this.pulleyCartCashewGroup.children) ch.visible = true;
         } else if (gameState.pulleyState === 'returning') {
           curveT = THREE.MathUtils.lerp(0.98, 0.02, gameState.pulleyProgress);
+          this.pulleyCartCashewGroup.visible = false;
+        } else {
+          this.pulleyCartCashewGroup.visible = false;
         }
         this.pulleyCurve.getPoint(curveT, this.pulleyPosScratch);
         this.pulleyCartGroup.position.copy(this.pulleyPosScratch);
-        this.pulleyCartCashewGroup.visible = gameState.pulleyState === 'zipping';
       }
     }
 

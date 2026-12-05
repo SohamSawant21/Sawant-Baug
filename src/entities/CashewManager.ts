@@ -1110,9 +1110,16 @@ export class CashewManager {
   public spawnPourParticles(
     originWorld: THREE.Vector3,
     targetWorld: THREE.Vector3,
-    items: CashewItem[]
+    items: CashewItem[],
+    totalSpanSeconds?: number
   ): void {
     const visualCount = Math.min(18, Math.max(4, items.length));
+    const flightBase = totalSpanSeconds ? 0.34 : 0.28;
+    const staggerStep =
+      totalSpanSeconds && visualCount > 1
+        ? Math.max(0.022, (totalSpanSeconds - flightBase - 0.08) / (visualCount - 1))
+        : 0.022;
+
     for (let i = 0; i < visualCount; i++) {
       const item = items[i % Math.max(1, items.length)] ?? {
         colorType: i % 2 === 0 ? 'yellow' : 'red',
@@ -1135,8 +1142,8 @@ export class CashewManager {
         isHeirloom: item.isHeirloom,
         start,
         end,
-        elapsed: -i * 0.022,
-        duration: 0.28 + Math.random() * 0.08,
+        elapsed: -i * staggerStep,
+        duration: flightBase + Math.random() * 0.08,
         arcHeight: 0.25 + Math.random() * 0.14,
         countsTowardBucket: false
       });

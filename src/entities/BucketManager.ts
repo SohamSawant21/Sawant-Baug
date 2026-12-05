@@ -479,6 +479,7 @@ export class BucketManager {
   private dropAnimTimer = 0;
   private bounceTimer = 0;
   private pourTimer = 0;
+  private pourDuration = 0.34;
   private pourYaw = 0;
   private restingYaw = 0;
   private ringPulseTimer = 0;
@@ -596,8 +597,9 @@ export class BucketManager {
     this.bounceTimer = 0.16;
   }
 
-  public triggerPourToward(targetPos: THREE.Vector3, bucketPos: THREE.Vector3): void {
-    this.pourTimer = 0.34;
+  public triggerPourToward(targetPos: THREE.Vector3, bucketPos: THREE.Vector3, duration = 0.34): void {
+    this.pourDuration = duration;
+    this.pourTimer = duration;
     this.pourYaw = Math.atan2(targetPos.x - bucketPos.x, targetPos.z - bucketPos.z);
   }
 
@@ -640,7 +642,7 @@ export class BucketManager {
 
     if (this.pourTimer > 0) {
       this.pourTimer = Math.max(0, this.pourTimer - dt);
-      const t = Math.sin((this.pourTimer / 0.34) * Math.PI);
+      const t = Math.sin((this.pourTimer / this.pourDuration) * Math.PI);
       this.rig.root.rotation.y = this.pourYaw;
       this.rig.root.rotation.x = t * 0.85;
       offsetY += t * 0.22;

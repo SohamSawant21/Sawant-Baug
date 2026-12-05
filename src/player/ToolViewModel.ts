@@ -77,12 +77,14 @@ export class ToolViewModel {
   private hookShakeTimer = 0;
   private leafSweepTimer = 0;
   private bucketPourTimer = 0;
+  private bucketPourDuration = 0.42;
   private bucketPulseTimer = 0;
   private bucketCatchTimer = 0;
   private bucketLiftAlpha = 0;
   private leftHandLiftAlpha = 0;
   private leftHandCatchTimer = 0;
   private leftHandDumpTimer = 0;
+  private leftHandDumpDuration = 0.34;
 
   private currentFlipAngle = 0;
   private targetFlipAngle = 0;
@@ -679,8 +681,9 @@ export class ToolViewModel {
     }
   }
 
-  public triggerBucketPour(): void {
-    this.bucketPourTimer = 0.42;
+  public triggerBucketPour(duration = 0.42): void {
+    this.bucketPourDuration = duration;
+    this.bucketPourTimer = duration;
   }
 
   public triggerBucketPulse(): void {
@@ -695,8 +698,9 @@ export class ToolViewModel {
     this.leftHandCatchTimer = 0.16;
   }
 
-  public triggerLeftHandDump(): void {
-    this.leftHandDumpTimer = 0.34;
+  public triggerLeftHandDump(duration = 0.34): void {
+    this.leftHandDumpDuration = duration;
+    this.leftHandDumpTimer = duration;
   }
 
   private viewModelToWorld(vmPos: THREE.Vector3, mainCamera: THREE.Camera): THREE.Vector3 {
@@ -1090,7 +1094,7 @@ export class ToolViewModel {
       let dumpRotZ = 0;
       if (this.leftHandDumpTimer > 0) {
         this.leftHandDumpTimer = Math.max(0, this.leftHandDumpTimer - dt);
-        const t = Math.sin((this.leftHandDumpTimer / 0.34) * Math.PI);
+        const t = Math.sin((this.leftHandDumpTimer / this.leftHandDumpDuration) * Math.PI);
         dumpX = t * 0.14;
         dumpY = -t * 0.02;
         dumpZ = -t * 0.09;
@@ -1138,7 +1142,7 @@ export class ToolViewModel {
     let pourRotZ = 0;
     if (this.bucketPourTimer > 0) {
       this.bucketPourTimer = Math.max(0, this.bucketPourTimer - dt);
-      const t = Math.sin((this.bucketPourTimer / 0.42) * Math.PI);
+      const t = Math.sin((this.bucketPourTimer / this.bucketPourDuration) * Math.PI);
       pourX = t * 0.15;
       pourY = t * 0.08;
       pourZ = -t * 0.08;

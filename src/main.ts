@@ -308,32 +308,38 @@ const handleInteract = (type: InteractableType) => {
       ];
       const loaded = gameState.startPulleyZip();
       if (loaded.totalCount > 0) {
-        sound.playPulleyZip();
-        const pulleyRim = orchard.pulleyPos.clone().add(new THREE.Vector3(0, 1.05, 0.3));
+        const pulleyRim = orchard.pulleyPos.clone().add(new THREE.Vector3(0, 1.52, 0.35));
+        const pourSpan = 1.15;
         if (!gameState.hasBucket) {
-          viewModel.triggerLeftHandDump();
+          sound.playHandfulDump(loaded.totalCount);
+          viewModel.triggerLeftHandDump(0.78);
           cashews.spawnPourParticles(
             viewModel.getLeftHandWorldPosition(controller.camera),
             pulleyRim,
-            pourItems
+            pourItems,
+            pourSpan
           );
         } else if (gameState.bucketState === 'carried') {
-          viewModel.triggerBucketPour();
+          sound.playBucketPour(loaded.totalCount);
+          viewModel.triggerBucketPour(0.78);
           cashews.spawnPourParticles(
             viewModel.getBasketWorldPosition(controller.camera),
             pulleyRim,
-            pourItems
+            pourItems,
+            pourSpan
           );
         } else {
-          buckets.triggerPourToward(orchard.pulleyPos, gameState.placedBucketPos);
+          sound.playBucketPour(loaded.totalCount);
+          buckets.triggerPourToward(orchard.pulleyPos, gameState.placedBucketPos, 0.78);
           cashews.spawnPourParticles(
             buckets.getRimWorldPosition(gameState),
             pulleyRim,
-            pourItems
+            pourItems,
+            pourSpan
           );
         }
-        hud.spawnFloatingPopup(`Zipping ${loaded.totalCount}!`, 'gold');
-        hud.showToast(`Loaded ${loaded.totalCount} cashews — zipping downhill to Base Crate!`, 'good');
+        hud.spawnFloatingPopup(`Loading ${loaded.totalCount}...`, 'good');
+        hud.showToast(`Pouring ${loaded.totalCount} cashews into Pulley Crate...`, 'good');
       } else {
         hud.showToast('Gather cashews first, then load the Pulley Chute [E]');
       }
@@ -763,7 +769,16 @@ function animate(now: number): void {
       );
     }
 
-    if (gameState.pulleyState === 'zipping') {
+    if (gameState.pulleyState === 'loading') {
+      gameState.pulleyProgress += rawDt / 1.25;
+      if (gameState.pulleyProgress >= 1) {
+        gameState.pulleyState = 'descending';
+        gameState.pulleyProgress = 0;
+        sound.playPulleyZip();
+        hud.spawnFloatingPopup('Zipping Downhill!', 'gold');
+        hud.showToast('Pulley Crate launched downhill to Base Crate!', 'good');
+      }
+    } else if (gameState.pulleyState === 'descending') {
       gameState.pulleyProgress += rawDt / 3.5;
       if (gameState.pulleyProgress >= 1) {
         const delivered = gameState.commitPulleyArrival();
